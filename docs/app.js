@@ -1,0 +1,548 @@
+'use strict';
+(() => {
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v, d = 0) => v == null || isNaN(v) ? '–' : Number(v).toLocaleString('hu-HU', { maximumFractionDigits: d, minimumFractionDigits: d });
+const ROLE = { owner: 'Tulaj', manager: 'Telepvezető', worker: 'Dolgozó' };
+const DAYS = ['H', 'K', 'Sze', 'Cs', 'P', 'Szo', 'V'];
+const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const huDate = d => { const [y, m, dd] = d.split('-'); return `${y}. ${m}. ${dd}.`; };
+const hm = ts => (typeof ts === 'number' ? new Date(ts) : new Date(String(ts).replace(' ', 'T') + 'Z')).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Budapest' });
+const weekday = d => (new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7;
+let S = { boot: null, view: 'ma', date: null, ai: {} };
+const LOGO = 'icons/logo.svg';
+
+async function api(path, opt = {}) { return EF.api(path, opt); }
+let toastT;
+function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (err ? ' e' : ''); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, err ? 4000 : 2200); }
+const isMgr = () => S.boot && S.boot.me.role !== 'worker';
+
+// ---------- belépés, első indítás ----------
+function renderGate(title, text, withLogout) {
+  S.boot = null;
+  $('#app').innerHTML = `<div class="login"><img src="${LOGO}" alt=""><h1>Eszes Farm</h1><p class="muted">Pulyka előnevelő telep</p>
+  <div class="card" style="text-align:left;margin-top:24px"><b>${esc(title)}</b><div class="muted" style="margin-top:4px">${esc(text)}</div></div>
+  ${withLogout ? '<button class="btn sec w" id="lo2" style="margin-top:12px">Kijelentkezés</button>' : ''}</div>`;
+  if (withLogout) $('#lo2').onclick = () => EF.logout();
+}
+function renderLogin(mode) {
+  const setup = mode === 'setup';
+  $('#app').innerHTML = `<div class="login"><img src="${LOGO}" alt=""><h1>Eszes Farm</h1><p class="muted">${setup ? 'A telep létrehozása (csak egyszer, a tulajnak)' : 'Pulyka előnevelő telep'}</p>
+  <form id="lf">${setup ? '<label class="f">A neved<input id="ln" autocomplete="name" required maxlength="80" placeholder="pl. Eszes Erik"></label>' : ''}
+  <label class="f">Felhasználónév<input id="lu" autocomplete="username" autocapitalize="none" required ${setup ? 'pattern="[a-z0-9._\\-]{3,40}" placeholder="pl. erik"' : ''}></label>
+  <label class="f">Jelszó<input id="lp" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required ${setup ? 'minlength="6"' : ''}></label>
+  <div class="err" id="le"></div><button class="btn w">${setup ? 'Telep létrehozása' : 'Belépés'}</button></form>
+  <p class="muted" style="margin-top:18px;font-size:14px">${setup ? '<a href="#" id="sw">Vissza a belépéshez</a>' : 'Az első belépést a tulaj adja meg a Beállításokban. Ha te vagy a tulaj és most indítod először: <a href="#" id="sw">telep létrehozása</a>.'}</p></div>`;
+  $('#sw').onclick = e => { e.preventDefault(); renderLogin(setup ? '' : 'setup'); };
+  $('#lf').onsubmit = async e => {
+    e.preventDefault(); const b = $('#lf button'); b.disabled = true; $('#le').textContent = '';
+    try {
+      if (setup) await EF.createFarm({ name: $('#ln').value, username: $('#lu').value, password: $('#lp').value });
+      else await EF.login($('#lu').value, $('#lp').value);
+      location.hash = ''; location.reload();
+    } catch (er) { $('#le').textContent = er.message; b.disabled = false; }
+  };
+}
+
+// ---------- váz ----------
+const IC = {
+  ma: '<path d="M3 11l9-7 9 7v9H3z"/><path d="M9 20v-6h6v6"/>',
+  rog: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  fel: '<path d="M4 6l2 2 4-4M4 14l2 2 4-4M13 7h7M13 15h7"/>',
+  bea: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  ele: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  tob: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>'
+};
+const NAV = [['ma', 'Ma'], ['rog', 'Rögzítés'], ['fel', 'Feladatok'], ['bea', 'Beosztás'], ['ele', 'Elemzés'], ['tob', 'Több']];
+function shell(inner) {
+  const b = S.boot, r = b.rotation;
+  const day = r ? Math.round((Date.parse(b.today) - Date.parse(r.start_date)) / 864e5) : null;
+  const navKey = ['naplo', 'beall'].includes(S.view) ? 'tob' : S.view;
+  $('#app').innerHTML = `<header class="top"><div class="in"><img src="${LOGO}" alt="">
+    <div><div class="t">${r ? esc(r.name) + (day >= 0 ? ` · ${day}. életnap` : '') : 'Eszes Farm'}</div>
+    <div class="s">${r ? `${b.stalls.length} istálló · ${num(b.stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0))} madár` : 'Nincs aktív rotáció'}</div></div>
+    <div class="who">${esc(b.me.name)}<br>${ROLE[b.me.role]}</div></div></header>
+    <main class="wrap" id="main">${inner}</main>
+    <nav class="nav"><div class="in">${NAV.map(([k, l]) => `<a href="#${k}" ${k === navKey ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24">${IC[k]}</svg>${l}</a>`).join('')}</div></nav>`;
+}
+function loading() { shell('<div class="empty">Betöltés…</div>'); }
+
+async function route(keep) {
+  if (!S.boot) return;
+  const y = window.scrollY;
+  const v = (location.hash || (S.first ? '#szia' : '#ma')).slice(1);
+  if (v !== 'szia') S.first = false;
+  S.view = ['szia', 'ma', 'rog', 'fel', 'bea', 'ele', 'tob', 'naplo', 'beall'].includes(v) ? v : 'ma';
+  if (S.view === 'naplo' && !isMgr()) S.view = 'tob';
+  if (keep !== true) loading();
+  S.dirty = false;
+  try { await VIEWS[S.view](); }
+  catch (e) { if (S.boot) shell(`<div class="empty">${esc(e.message)}</div>`); }
+  window.scrollTo(0, keep === true ? y : 0);
+}
+
+// ---------- Ma ----------
+async function vMa() {
+  const [d, rec, moods] = await Promise.all([api('/dashboard'), api('/recommendations'), isMgr() ? api('/moods') : []]);
+  if (!d.rotation) return shell(`<h2>Üdv, ${esc(S.boot.me.name)}!</h2><div class="card alert info"><b>Nincs aktív rotáció</b><span>${isMgr() ? 'A Több › Beállítások menüben indíts új rotációt.' : 'Szólj a telepvezetőnek.'}</span></div>`);
+  const k = d.kpi;
+  const al = d.alerts;
+  const seen = new Set(al.map(a => a.title));
+  const recs = rec.items.filter(r => !seen.has(r.title));
+  const box = a => `<div class="card alert ${a.level === 'red' ? '' : esc(a.level)}"><b>${esc(a.title)}</b><span>${esc(a.text)}</span></div>`;
+  const devCls = (v, avg) => v == null || avg == null ? '' : v > avg * 1.1 ? 'up' : 'dn';
+  shell(`
+  <div id="instm"></div>
+  <h2>Ma, ${huDate(d.today)}</h2>
+  ${al.length ? al.map(box).join('') : '<div class="card alert ok"><b>Minden rendben</b><span>Nincs eltérés az eddigi rotációkhoz képest.</span></div>'}
+  ${recs.length ? `<h3>Javaslatok</h3>${recs.map(box).join('')}` : ''}
+  <div class="kpis">
+    <div class="kpi"><div class="l">Mai elhullás</div><div class="v">${num(k.dead_today)} db</div><div class="d ${devCls(k.dead_today, k.expected_today)}">várható ${num(k.expected_today)} db</div></div>
+    <div class="kpi"><div class="l">Göngyölt elhullás</div><div class="v">${num(k.cum_pct, 2)}%</div><div class="d ${devCls(k.cum_pct, k.avg_cum_pct)}">átlag ${num(k.avg_cum_pct, 2)}% ezen a napon</div></div>
+    <div class="kpi"><div class="l">Víz ma</div><div class="v">${k.water_today == null ? '–' : num(k.water_today) + ' l'}</div><div class="d">${k.water_today == null ? 'vízóra kell 2 napról' : num(k.water_today / d.rotation.placed * 1000) + ' ml/madár'}</div></div>
+    <div class="kpi"><div class="l">Gáz ma</div><div class="v">${k.gas_today == null ? '–' : num(k.gas_today) + ' m³'}</div><div class="d ${devCls(k.gas_today, k.gas_avg)}">${k.gas_avg == null ? 'gázóra kell 2 napról' : 'átlag ' + num(k.gas_avg) + ' m³'}</div></div>
+  </div>
+  ${isMgr() ? moodCard(moods) : ''}
+  ${d.farm && d.farm.medication ? `<div class="card"><b>Most isszák:</b> ${esc(d.farm.medication)}<div class="ro">Beírta: ${esc(d.farm.user_name || '–')}, ${huDate(d.farm.date)}</div></div>` : ''}
+  <h3>Istállók ma</h3>
+  <div class="scroll"><table><thead><tr><th>Istálló</th><th class="n">Élő</th><th class="n">Elhullás</th><th class="n">Víz (l)</th><th>Rögzítette</th></tr></thead><tbody>
+  ${d.stalls.map(s => `<tr><td>${esc(s.name)}</td><td class="n">${num(s.alive)}</td><td class="n">${s.dead_today == null ? '–' : num(s.dead_today)}</td><td class="n">${s.water_today == null ? '–' : num(s.water_today)}</td><td>${s.entry ? esc(s.entry.user_name || '') : '<span class="muted">még nincs</span>'}</td></tr>`).join('')}
+  </tbody></table></div>
+  ${d.silos.length ? `<h3>Siló és gáz</h3>${siloBars(d.silos)}${d.gas ? gasBar(d.gas) : ''}` : ''}`);
+  installBox($('#instm'), false);
+}
+function siloBars(silos) {
+  return silos.map(s => { const pct = s.level_t != null ? Math.min(100, s.level_t / s.capacity_t * 100) : 0; const low = s.days_left != null && s.days_left < 4;
+    return `<div class="silo"><div class="r"><span>${esc(s.name)}: ${s.level_t == null ? 'nincs mérés' : num(s.level_t, 1) + ' t'}</span><b class="${low ? 'up' : ''}" style="${low ? 'color:var(--red)' : ''}">${s.days_left == null ? '' : 'kb. ' + num(s.days_left, 1) + ' nap'}</b></div><div class="bar"><i style="width:${pct}%;background:${low ? 'var(--red)' : 'var(--straw)'}"></i></div></div>`; }).join('');
+}
+function gasBar(g) { const low = g.days_left != null && g.days_left < 5;
+  return `<div class="silo"><div class="r"><span>Gáztartály: ${num(g.pct)}%</span><b style="${low ? 'color:var(--red)' : ''}">${g.days_left == null ? '' : 'kb. ' + num(g.days_left, 1) + ' nap'}</b></div><div class="bar"><i style="width:${Math.min(100, g.pct)}%;background:${low ? 'var(--red)' : 'var(--straw)'}"></i></div></div>`; }
+
+// ---------- Köszöntő, hangulat ----------
+const MOODS = [[5, '😄', 'Remekül'], [4, '🙂', 'Jól'], [3, '😐', 'Átlagosan'], [2, '😕', 'Fáradtan'], [1, '😣', 'Rosszul']];
+const moodOf = v => MOODS.find(m => m[0] === v) || [v, '·', ''];
+const KIND = ['Köszönjük, hogy ma is vigyázol az állományra.', 'Minden pontos beírással az egész telep jobban működik.', 'Egy kis figyelem ma sok bajt előz meg holnap.', 'Jó, hogy itt vagy. Vigyázz magadra is, ne csak a madarakra.',
+  'A jó csapat a fél munka. Szép napot a telepen!', 'Ma is számítunk rád. Ha valami furcsát látsz, szólj bátran.', 'Lépésről lépésre: nézzük, mi vár ma rád.'];
+function moodCard(list) {
+  if (!list.length) return '<h3>Csapat hangulata ma</h3><p class="muted">Ma még senki nem írta be, hogy érzi magát.</p>';
+  const avg = list.reduce((a, m) => a + m.mood, 0) / list.length, low = list.filter(m => m.mood <= 2);
+  return `<h3>Csapat hangulata ma ${moodOf(Math.round(avg))[1]}</h3><div class="card">${list.sort((a, b) => a.mood - b.mood).map(m => `<div class="row" style="gap:8px;padding:3px 0"><span style="font-size:20px">${moodOf(m.mood)[1]}</span><b>${esc(m.name)}</b><span class="muted">${esc(moodOf(m.mood)[2].toLowerCase())}${m.note ? ' · ' + esc(m.note) : ''}</span></div>`).join('')}
+    ${low.length ? `<div class="ro" style="color:var(--red)">${low.length} fő rosszul vagy fáradtan érzi magát. Érdemes rákérdezni.</div>` : ''}</div>`;
+}
+async function vSzia() {
+  const me = S.boot.me, today = S.boot.today, h = EF.nowParts().hour;
+  const first = me.name.trim().split(/\s+/).slice(-1)[0];
+  const hi = h < 5 ? 'Jó éjszakát' : h < 10 ? 'Jó reggelt' : h < 18 ? 'Szép napot' : h < 22 ? 'Jó estét' : 'Jó éjszakát';
+  const [mine, tasks, d] = await Promise.all([api('/moods'), api('/tasks?date=' + today), api('/dashboard')]);
+  const my = mine.find(m => m.user_id === me.id);
+  const myTasks = tasks.filter(t => !t.assignee_id || t.assignee_id === me.id);
+  const open = myTasks.filter(t => !t.done).length, red = d.alerts.filter(a => a.level === 'red').length;
+  const kind = KIND[(Date.parse(today) / 864e5 + me.name.length) % KIND.length];
+  shell(`<div class="hello">
+  <h2 style="font-size:28px;margin-top:24px">${hi}, ${esc(first)}!</h2>
+  <p class="muted" style="margin:0 0 6px">${esc(kind)}</p>
+  <div class="box" id="mood"><h4>Hogy érzed magad ma?</h4>
+    <div class="moods">${MOODS.map(([v, e, l]) => `<button type="button" class="mood${my && my.mood === v ? ' on' : ''}" data-m="${v}" aria-pressed="${my && my.mood === v}"><span>${e}</span>${l}</button>`).join('')}</div>
+    <label class="f" style="margin-top:8px">Ha szeretnéd, írd le pár szóban<input id="mn" maxlength="200" value="${esc(my ? my.note : '')}" placeholder="pl. kicsit fáj a hátam"></label>
+    <div id="mt" class="muted" style="margin-top:6px">${my ? 'Köszönjük, hogy megírtad! Bármikor átírhatod.' : 'A telepvezető és a tulaj látja.'}</div></div>
+  <h3>${myTasks.length ? `Mai feladataid · ${open ? open + ' van hátra' : 'mind kész 🎉'}` : 'Mai feladataid'}</h3>
+  ${myTasks.length ? myTasks.map(t => `<div class="task ${t.done ? 'done' : ''}"><input type="checkbox" data-id="${t.id}" ${t.done ? 'checked' : ''} aria-label="Kész"><div class="grow"><div class="t">${t.at ? `<span class="pill">${esc(t.at)}</span> ` : ''}${esc(t.title)}</div><div class="s">${t.assignee_id ? 'neked' : 'bárki elvégezheti'}${t.done ? ' · kész: ' + esc(t.done_by_name || '') : ''}</div></div></div>`).join('') : '<div class="card muted">Ma nincs kiírt feladatod. Nézd meg a Rögzítés oldalt, hogy minden be van-e írva.</div>'}
+  <div id="ics"></div>
+  ${red ? `<div class="card alert" style="margin-top:12px"><b>${red} sürgős riasztás van ma</b><span>A Ma oldalon látod a részleteket.</span></div>` : ''}
+  <a class="btn w" href="#ma" style="display:block;text-align:center;text-decoration:none;margin-top:16px">Tovább az apphoz</a></div>`);
+  const saveMood = async v => { try { await api('/mood', { method: 'PUT', body: { mood: v, note: $('#mn').value } });
+      document.querySelectorAll('.mood').forEach(b => { const on = Number(b.dataset.m) === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+      $('#mt').textContent = v <= 2 ? 'Köszönjük, hogy megírtad. Ha valami gond van, szólj a telepvezetőnek, közösen megoldjuk.' : 'Köszönjük! Jó munkát ma!'; S.dirty = false; }
+    catch (e) { toast(e.message, true); } };
+  document.querySelectorAll('.mood').forEach(b => b.onclick = () => saveMood(Number(b.dataset.m)));
+  icsBox($('#ics'));
+  $('#mn').onchange = () => { const on = document.querySelector('.mood.on'); if (on) saveMood(Number(on.dataset.m)); };
+  document.querySelectorAll('.task input[type=checkbox]').forEach(c => c.onchange = async () => {
+    try { await api('/tasks/' + c.dataset.id, { method: 'PATCH', body: { done: c.checked } }); toast(c.checked ? 'Kész, szép munka!' : 'Visszavonva'); route(true); }
+    catch (e) { toast(e.message, true); c.checked = !c.checked; } });
+}
+
+// ---------- Ébresztő a telefon naptárába (.ics), értesítés az asztali appban ----------
+function icsText(list) {
+  const clean = x => String(x).replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, ' ');
+  const loc = (date, at, plus) => { const d = new Date(Date.parse(date + 'T' + at + ':00Z') + plus * 6e4).toISOString(); return d.slice(0, 10).replace(/-/g, '') + 'T' + d.slice(11, 16).replace(':', '') + '00'; };
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+  const ev = list.map(x => ['BEGIN:VEVENT', 'UID:' + clean(x.id) + '@eszes-farm', 'DTSTAMP:' + stamp, 'DTSTART:' + loc(x.date, x.at, 0), 'DTEND:' + loc(x.date, x.at, 15), 'SUMMARY:' + clean('Eszes Farm: ' + x.title),
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + clean(x.title), 'TRIGGER:-PT0M', 'END:VALARM', 'BEGIN:VALARM', 'ACTION:AUDIO', 'TRIGGER:-PT0M', 'END:VALARM', 'END:VEVENT'].join('\r\n'));
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Eszes Farm//HU', 'CALSCALE:GREGORIAN', ...ev, 'END:VCALENDAR'].join('\r\n') + '\r\n';
+}
+async function icsBox(el) {
+  if (!el) return; const list = await api('/mytasks').catch(() => []);
+  if (!el.isConnected || !list.length) return;
+  el.innerHTML = `<div class="card" style="margin:10px 0"><b>⏰ ${list.length} időzített feladatod van a következő napokban</b><div class="muted">Az első: ${huDate(list[0].date).slice(6)} ${esc(list[0].at)}, ${esc(list[0].title)}</div>
+    <div class="muted" style="font-size:13px;margin-top:4px">Ha bekapcsoltad az értesítéseket (Több oldal), az ntfy app az időpontban csörög. Tartaléknak a naptárba is beteheted:</div><button class="btn sec small" id="icsb" style="margin-top:8px">Ébresztők a telefonom naptárába</button></div>`;
+  const b = el.querySelector('#icsb'); if (b) b.onclick = async () => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([icsText(list)], { type: 'text/calendar' })); a.download = 'eszes-farm-ebresztok.ics';
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); };
+}
+// ---------- Rögzítés ----------
+async function vRog() {
+  const today = S.boot.today;
+  const date = S.date || today;
+  const d = await api('/entries?date=' + date);
+  const me = S.boot.me, worker = me.role === 'worker';
+  const dateOk = !worker || date === today || date === addDays(today, -1);
+  const can = uid => dateOk && (!worker || !uid || uid === me.id);
+  const by = (name, at) => name ? `<small>${esc(name)}${at ? ', ' + esc(hm(at)) : ''}</small>` : '<small>még nincs rögzítve</small>';
+  const dis = c => c ? '' : 'disabled';
+  const roNote = c => c ? '' : `<div class="ro">Csak olvasható${dateOk ? ': más rögzítette' : ': dolgozóként csak a mai és tegnapi nap írható'}.</div>`;
+  const W = (sid, sex) => d.weighings.find(w => w.stall_id === sid && w.sex === sex);
+  shell(`
+  <div class="row" style="margin-top:14px"><label class="f grow">Nap<input type="date" id="dt" value="${date}" max="${today}"></label>
+  <div class="muted" style="align-self:flex-end;padding-bottom:10px">${d.day != null ? d.day + '. életnap' : ''}</div></div>
+  ${d.stalls.length ? '' : '<div class="empty">Nincs aktív rotáció.</div>'}
+  ${d.stalls.map(s => { const c = can(s.user_id); return `<form class="box" data-stall="${s.id}"><h4>${esc(s.name)}${by(s.user_name, s.updated_at)}</h4><div class="fields">
+    <label class="f">Elhullás, bak<input name="dead_male" type="number" inputmode="numeric" min="0" value="${s.dead_male ?? ''}" ${dis(c)}></label>
+    <label class="f">Elhullás, tojó<input name="dead_female" type="number" inputmode="numeric" min="0" value="${s.dead_female ?? ''}" ${dis(c)}></label>
+    <label class="f">Vízóra állás (l)<input name="water_meter" type="number" inputmode="decimal" min="0" step="any" value="${s.water_meter ?? ''}" ${dis(c)}></label>
+    <label class="f">Megjegyzés<input name="note" maxlength="500" value="${esc(s.note || '')}" ${dis(c)}></label></div>
+    ${c ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(c)}</form>`; }).join('')}
+  ${d.stalls.length ? `<form class="box" id="farm"><h4>Telep szint${by(d.farm?.user_name, d.farm?.updated_at)}</h4><div class="fields">
+    <label class="f">Gázóra állás (m³)<input name="gas_meter" type="number" inputmode="decimal" step="any" min="0" value="${d.farm?.gas_meter ?? ''}" ${dis(can(d.farm?.user_id))}></label>
+    <label class="f">Gáztartály (%)<input name="gas_tank_pct" type="number" inputmode="decimal" step="any" min="0" max="100" value="${d.farm?.gas_tank_pct ?? ''}" ${dis(can(d.farm?.user_id))}></label>
+    <label class="f" style="grid-column:1/-1">Gyógyszer / vitamin az ivóvízben<input name="medication" maxlength="200" placeholder="pl. AD3E vitamin, 3/5. nap" value="${esc(d.farm?.medication || '')}" ${dis(can(d.farm?.user_id))}></label></div>
+    ${can(d.farm?.user_id) ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(false)}</form>` : ''}
+  ${d.silos.length ? `<h3>Silókészlet</h3>${d.silos.map(s => { const c = can(s.user_id); return `<form class="box" data-silo="${s.id}"><h4>${esc(s.name)} <small>${num(s.capacity_t)} t-s · ${s.user_name ? esc(s.user_name) : 'még nincs mérve ma'}</small></h4><div class="fields">
+    <label class="f">Készlet most (t)<input name="level_t" type="number" inputmode="decimal" step="any" min="0" value="${s.level_t ?? ''}" ${dis(c)}></label>
+    <label class="f">Beszállítva ma (t)<input name="delivered_t" type="number" inputmode="decimal" step="any" min="0" value="${s.delivered_t ?? ''}" ${dis(c)}></label></div>
+    ${c ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(false)}</form>`; }).join('')}` : ''}
+  ${d.stalls.length ? `<details><summary>Súlymérés</summary>${d.stalls.map(s => ['M', 'F'].map(sex => { const w = W(s.id, sex); const c = can(w?.user_id); return `<form class="box" data-weigh="${s.id}" data-sex="${sex}"><h4>${esc(s.name)}, ${sex === 'M' ? 'bak' : 'tojó'}${by(w?.user_name)}</h4><div class="fields">
+    <label class="f">Átlagsúly (g)<input name="avg_g" type="number" inputmode="decimal" step="any" min="1" value="${w?.avg_g ?? ''}" ${dis(c)}></label>
+    <label class="f">Mért darab<input name="sample_n" type="number" inputmode="numeric" min="0" value="${w?.sample_n ?? ''}" ${dis(c)}></label></div>
+    ${c ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(false)}</form>`; }).join('')).join('')}</details>` : ''}`);
+  $('#dt').onchange = e => { S.date = e.target.value || null; route(); };
+  const val = (f, n) => f.elements[n].value;
+  const send = async (f, path, method, body) => {
+    const b = f.querySelector('button'); if (b) b.disabled = true;
+    try { await api(path, { method, body }); toast('Mentve: ' + me.name); route(); }
+    catch (e) { toast(e.message, true); if (b) b.disabled = false; }
+  };
+  document.querySelectorAll('form[data-stall]').forEach(f => f.onsubmit = e => { e.preventDefault();
+    send(f, `/entries/${f.dataset.stall}/${date}`, 'PUT', { dead_male: val(f, 'dead_male') || 0, dead_female: val(f, 'dead_female') || 0, water_meter: val(f, 'water_meter'), note: val(f, 'note') }); });
+  const ff = $('#farm'); if (ff) ff.onsubmit = e => { e.preventDefault(); send(ff, `/farm/${date}`, 'PUT', { gas_meter: val(ff, 'gas_meter'), gas_tank_pct: val(ff, 'gas_tank_pct'), medication: val(ff, 'medication') }); };
+  document.querySelectorAll('form[data-silo]').forEach(f => f.onsubmit = e => { e.preventDefault(); send(f, `/silos/${f.dataset.silo}/readings/${date}`, 'PUT', { level_t: val(f, 'level_t'), delivered_t: val(f, 'delivered_t') || 0 }); });
+  document.querySelectorAll('form[data-weigh]').forEach(f => f.onsubmit = e => { e.preventDefault(); send(f, '/weighings', 'PUT', { stall_id: f.dataset.weigh, sex: f.dataset.sex, date, avg_g: val(f, 'avg_g'), sample_n: val(f, 'sample_n') || 0 }); });
+}
+
+// ---------- Feladatok ----------
+async function vFel() {
+  const date = S.tdate || S.boot.today;
+  const tasks = await api('/tasks?date=' + date);
+  const me = S.boot.me;
+  const users = S.boot.users.filter(u => u.active);
+  const done = tasks.filter(t => t.done).length;
+  shell(`
+  <div class="row" style="margin-top:14px"><label class="f grow">Nap<input type="date" id="td" value="${date}"></label>
+  <div class="muted" style="align-self:flex-end;padding-bottom:10px">${done} / ${tasks.length} kész</div></div>
+  <div id="ics"></div>
+  ${tasks.length ? '' : '<div class="empty">Erre a napra nincs feladat.</div>'}
+  ${tasks.map(t => { const c = me.role !== 'worker' || !t.assignee_id || t.assignee_id === me.id;
+    return `<div class="task ${t.done ? 'done' : ''}"><input type="checkbox" data-id="${t.id}" ${t.done ? 'checked' : ''} ${c ? '' : 'disabled'} aria-label="Kész">
+    <div class="grow"><div class="t">${t.at ? `<span class="pill">${esc(t.at)}</span> ` : ''}${esc(t.title)}</div><div class="s">${t.assignee ? esc(t.assignee) : 'bárki'}${t.done ? ` · kész: ${esc(t.done_by_name || '')}, ${new Date(t.done_at).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Budapest' })}` : ''}${c ? '' : ' · nem a te feladatod'}</div></div>
+    ${isMgr() ? `<button class="x" data-del="${t.id}" aria-label="Törlés">×</button>` : ''}</div>`; }).join('')}
+  ${isMgr() ? `<form class="box" id="nt" style="margin-top:16px"><h4>Új feladat</h4><div class="fields">
+    <label class="f" style="grid-column:1/-1">Feladat<input name="title" maxlength="200" required placeholder="pl. Itatók tisztítása, 1–3. istálló"></label>
+    <label class="f">Kinek<select name="assignee_id"><option value="">Bárki</option>${users.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label>
+    <label class="f">Hány napig ismétlődjön<input name="repeat_days" type="number" min="1" max="60" value="1"></label>
+    <label class="f" style="grid-column:1/-1">Időpont(ok), nem kötelező<input name="at" inputmode="numeric" placeholder="pl. 22:00, 01:00, 03:30"></label></div>
+    <p class="muted" style="margin:6px 0 0">Éjjel többször is ki lehet írni: minden időpont külön feladat lesz. Az éjfél és reggel 6 közötti időpontok a kiválasztott nap utáni hajnalra kerülnek. A dolgozó a Feladatok oldalon egy gombbal beteheti a telefonja naptárába, ébresztéssel.</p>
+    <button class="btn small" style="margin-top:10px">Kiírás</button></form>` : ''}`);
+  $('#td').onchange = e => { S.tdate = e.target.value || null; route(); };
+  icsBox($('#ics'));
+  document.querySelectorAll('.task input[type=checkbox]').forEach(c => c.onchange = async () => {
+    try { await api('/tasks/' + c.dataset.id, { method: 'PATCH', body: { done: c.checked } }); toast(c.checked ? 'Kész, rögzítve a neveddel' : 'Visszavonva'); route(); }
+    catch (e) { toast(e.message, true); c.checked = !c.checked; } });
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Törlés?'; b.style.fontSize = '14px'; return; }
+    try { await api('/tasks/' + b.dataset.del, { method: 'DELETE' }); toast('Törölve'); route(); } catch (e) { toast(e.message, true); } });
+  const nf = $('#nt'); if (nf) nf.onsubmit = async e => { e.preventDefault();
+    try { await api('/tasks', { method: 'POST', body: { title: nf.title.value, date, assignee_id: nf.assignee_id.value || null, repeat_days: Number(nf.repeat_days.value) || 1, at: nf.at.value } }); toast('Feladat kiírva'); route(); }
+    catch (er) { toast(er.message, true); } };
+}
+
+// ---------- Beosztás ----------
+async function vBea() {
+  const today = S.boot.today;
+  const start = S.wstart || addDays(today, -weekday(today));
+  const days = [...Array(7)].map((_, i) => addDays(start, i));
+  const mid = days[3];
+  const monthFrom = mid.slice(0, 8) + '01';
+  const [shifts, month] = await Promise.all([api(`/shifts?from=${start}&to=${days[6]}`), api(`/shifts?from=${monthFrom}&to=${addDays(monthFrom, 30)}`)]);
+  const users = S.boot.users.filter(u => u.active);
+  const get = (uid, d) => shifts.find(s => s.user_id === uid && s.date === d)?.kind || '';
+  const nights = users.map(u => [u, month.filter(s => s.user_id === u.id && s.kind === 'N' && s.date.slice(0, 7) === mid.slice(0, 7)).length]).sort((a, b) => b[1] - a[1]);
+  const maxN = Math.max(1, ...nights.map(x => x[1]));
+  const lbl = k => k === 'D' ? 'N' : k === 'N' ? 'É' : '–';
+  shell(`
+  <div class="row" style="margin-top:14px;justify-content:space-between"><button class="btn sec small" id="pw">‹ Előző</button><b>${huDate(start).slice(6)} – ${huDate(days[6]).slice(6)}</b><button class="btn sec small" id="nw">Következő ›</button></div>
+  <div class="scroll" style="margin-top:10px"><table class="sched"><thead><tr><th>Név</th>${days.map(d => `<th${d === today ? ' style="color:var(--green)"' : ''}>${DAYS[weekday(d)]}<br>${d.slice(8)}</th>`).join('')}</tr></thead><tbody>
+  ${users.map(u => `<tr><td>${esc(u.name)}</td>${days.map(d => { const k = get(u.id, d); return isMgr() ? `<td><button class="sh ${k}" data-u="${u.id}" data-d="${d}" data-k="${k}">${lbl(k)}</button></td>` : `<td><span class="sh ${k}">${lbl(k)}</span></td>`; }).join('')}</tr>`).join('')}
+  </tbody></table></div>
+  <div class="legend"><span><span class="sh D" style="width:auto;padding:0 6px;height:auto">N</span> nappal</span><span><span class="sh N" style="width:auto;padding:0 6px;height:auto">É</span> éjszaka</span><span>– szabad</span>${isMgr() ? '<span>Koppints egy cellára a váltáshoz.</span>' : ''}</div>
+  <h3>Éjszakák ${mid.slice(0, 4)}. ${mid.slice(5, 7)}. hónapban</h3>
+  ${nights.map(([u, c]) => `<div class="silo"><div class="r"><span>${esc(u.name)}</span><b>${c}</b></div><div class="bar"><i style="width:${c / maxN * 100}%;background:var(--night)"></i></div></div>`).join('')}`);
+  $('#pw').onclick = () => { S.wstart = addDays(start, -7); route(); };
+  $('#nw').onclick = () => { S.wstart = addDays(start, 7); route(); };
+  document.querySelectorAll('button.sh').forEach(b => b.onclick = async () => {
+    const next = { '': 'D', D: 'N', N: '' }[b.dataset.k];
+    try { await api('/shifts', { method: 'PUT', body: { user_id: b.dataset.u, date: b.dataset.d, kind: next } }); b.dataset.k = next; b.className = 'sh ' + next; b.textContent = lbl(next); }
+    catch (e) { toast(e.message, true); } });
+}
+
+// ---------- Elemzés ----------
+function lineChart(svg, series, opt) {
+  const draw = () => {
+    const W = svg.clientWidth, H = svg.clientHeight; if (!W) return;
+    const L = 44, R = opt.right ?? 12, T = 10, B = 26, iw = W - L - R, ih = H - T - B;
+    const xmax = Math.max(2, ...series.map(s => s.data.length)) - 1;
+    const ymax = opt.ymax || Math.max(0.1, ...series.flatMap(s => s.data.filter(v => v != null))) * 1.08;
+    const x = i => L + i / xmax * iw, y = v => T + ih - v / ymax * ih;
+    let g = '';
+    const step = opt.ystep(ymax);
+    for (let v = 0; v <= ymax + 1e-9; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${opt.yfmt(v)}</text>`;
+    const xs = W < 480 && xmax > 28 ? 14 : 7;
+    for (let i = 0; i <= xmax; i += xs) g += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${i + (opt.x0 ?? 1)}.</text>`;
+    for (const s of series) {
+      if (s.dots) { s.data.forEach((v, i) => { if (v != null) g += `<circle cx="${x(i)}" cy="${y(v)}" r="4.5" fill="${s.color}"/>`; }); continue; }
+      const p = s.data.map((v, i) => v == null ? null : [x(i), y(v)]).filter(Boolean);
+      if (p.length < 2) continue;
+      g += `<path d="${p.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join('')}" fill="none" stroke="${s.color}" stroke-width="${s.w || 1.5}" ${s.dash ? 'stroke-dasharray="5 4"' : ''} ${s.op ? `stroke-opacity="${s.op}"` : ''}/>`;
+      if (s.label) { const q = p[p.length - 1]; g += `<text x="${Math.min(q[0] + 6, W - 4)}" y="${q[1] + 4}" style="fill:${s.color};font-weight:600" text-anchor="${q[0] + 60 > W ? 'end' : 'start'}">${esc(s.label)}</text>`; }
+    }
+    svg.innerHTML = g;
+  };
+  draw(); new ResizeObserver(draw).observe(svg);
+}
+async function vEle() {
+  const a = await api('/analysis');
+  const rots = a.rotations.filter(r => r.days > 0);
+  const done = rots.filter(r => !r.active && r.days >= 30);
+  const best = done.length ? done.reduce((p, c) => p.pct < c.pct ? p : c) : null;
+  const worst = done.length ? done.reduce((p, c) => p.pct > c.pct ? p : c) : null;
+  const act = rots.find(r => r.active);
+  const f = a.feed, g = a.growth;
+  shell(`
+  <div class="tabs" id="et"><button data-t="rot" aria-pressed="true">Rotációk</button><button data-t="nov" aria-pressed="false">Növekedés</button><button data-t="tak" aria-pressed="false">Takarmány</button></div>
+  <section data-s="rot">
+    <h2>${best ? `A legjobb rotáció a ${esc(best.name)}: ${num(best.pct, 2)}% elhullás` : 'Rotációk összehasonlítása'}</h2>
+    <p class="muted">Göngyölt elhullás életnap szerint. ${act ? 'Zöld vastag: a mostani rotáció.' : ''}</p>
+    <div class="fig"><svg id="c1"></svg></div>
+    <div class="legend"><span style="color:var(--green)">━ ${act ? 'mostani' : 'legjobb'}</span><span style="color:var(--red)">━ leggyengébb</span><span>┅ átlag</span><span>━ többi</span></div>
+    <div class="scroll" style="margin-top:12px"><table><thead><tr><th>Betelepítés</th><th class="n hs">Madár</th><th class="n">Nap</th><th class="n hs">Elhullás</th><th class="n">Bak %</th><th class="n">Tojó %</th><th class="n">Össz %</th></tr></thead><tbody>
+    ${[...rots].sort((p, q) => (p.days < 30) - (q.days < 30) || p.pct - q.pct).map(r => `<tr><td>${esc(r.name)}${r.active ? ' (most)' : r.days < 30 ? ' *' : ''}</td><td class="n hs">${num(r.placed)}</td><td class="n">${r.days}</td><td class="n hs">${num(r.dead)}</td><td class="n">${num(r.pct_male, 2)}</td><td class="n">${num(r.pct_female, 2)}</td><td class="n"><b style="color:${r === best ? 'var(--green)' : r === worst ? 'var(--red)' : 'inherit'}">${num(r.pct, 2)}</b></td></tr>`).join('')}
+    </tbody></table></div><p class="muted">* hiányos adat (30 napnál rövidebb), nincs benne az átlagban.</p>
+  </section>
+  <section data-s="nov" hidden>
+    <h2>Növekedési görbe</h2>
+    ${g ? `<p class="muted">Célsúly (vonal) és mért átlagsúly (pont) életnap szerint, kg. A célgörbe a Beállításokban átírható.</p>
+    <div class="fig"><svg id="c2"></svg></div>
+    <div class="legend"><span style="color:var(--night)">━ bak cél</span><span style="color:var(--red)">━ tojó cél</span><span>● mért</span></div>
+    <div class="scroll" style="margin-top:12px"><table><thead><tr><th>Nap</th><th>Istálló</th><th>Nem</th><th class="n">Mért (g)</th><th class="n">Cél (g)</th><th class="n">Eltérés</th></tr></thead><tbody>
+    ${g.measured.length ? [...g.measured].reverse().map(m => `<tr><td>${m.day}.</td><td>${esc(m.stall)}</td><td>${m.sex === 'M' ? 'bak' : 'tojó'}</td><td class="n">${num(m.avg_g)}</td><td class="n">${num(m.target_kg * 1000)}</td><td class="n" style="color:${m.dev_pct < -5 ? 'var(--red)' : m.dev_pct > 0 ? 'var(--green)' : 'inherit'}">${m.dev_pct > 0 ? '+' : ''}${num(m.dev_pct, 1)}%</td></tr>`).join('') : '<tr><td colspan="6" class="muted">Még nincs súlymérés. A Rögzítés › Súlymérés alatt vihető fel.</td></tr>'}
+    </tbody></table></div>` : '<div class="empty">Nincs aktív rotáció.</div>'}
+  </section>
+  <section data-s="tak" hidden>
+    <h2>Takarmány</h2>
+    ${f ? `<div class="kpis">
+      <div class="kpi"><div class="l">Most</div><div class="v">${f.current_phase ? esc(f.current_phase.name) : '–'}</div><div class="d">${f.day}. életnap</div></div>
+      <div class="kpi"><div class="l">Következő fázis</div><div class="v">${f.next_phase ? esc(f.next_phase.name) : '–'}</div><div class="d">${f.next_phase_date ? huDate(f.next_phase_date) : ''}</div></div>
+      <div class="kpi"><div class="l">Készlet a silókban</div><div class="v">${num(f.stock_t, 1)} t</div><div class="d">napi igény kb. ${num(f.model_daily_t, 2)} t</div></div>
+      <div class="kpi"><div class="l">Elfogy</div><div class="v">${f.model_runout_date ? huDate(f.model_runout_date).slice(6) : 'kitart'}</div><div class="d">${f.model_runout_date ? 'a célgörbe szerinti igénnyel' : 'az előnevelés végéig'}</div></div></div>
+    <h3>Hátralévő igény fázisonként</h3>
+    <div class="scroll"><table><thead><tr><th>Fázis</th><th>Napok</th><th>Kezdés</th><th class="n">Hátralévő (t)</th></tr></thead><tbody>
+    ${f.per_phase.map(p => `<tr><td>${esc(p.name)}</td><td>${p.from_day}–${p.to_day}.</td><td>${huDate(p.start_date)}</td><td class="n">${num(p.remaining_t, 1)}</td></tr>`).join('')}
+    <tr><td><b>Összesen</b></td><td></td><td></td><td class="n"><b>${num(f.remaining_total_t, 1)}</b></td></tr></tbody></table></div>
+    <p class="muted">Az igény a mostani élő létszám (${num(f.alive.M)} bak, ${num(f.alive.F)} tojó) és a célgörbe heti takarmányfelvétele alapján számol. A fázisok napjai a Beállításokban a takarmánygyártó ajánlásához igazíthatók.</p>
+    <div class="fig" style="height:220px"><svg id="c3"></svg></div>
+    <p class="muted">Várható napi takarmányigény (t) életnap szerint.</p>` : '<div class="empty">Nincs aktív rotáció.</div>'}
+  </section>`);
+  const avg = a.avg_cum;
+  const ser = rots.filter(r => r !== best && r !== worst && !r.active).map(r => ({ data: r.cum, color: 'var(--mute)', op: .35 }));
+  ser.push({ data: avg, color: 'var(--ink)', dash: 1, w: 1.5, label: avg.length ? 'átlag' : '' });
+  if (worst) ser.push({ data: worst.cum, color: 'var(--red)', w: 2.5, label: worst.name });
+  if (best && (!act)) ser.push({ data: best.cum, color: 'var(--green)', w: 2.5, label: best.name });
+  if (best && act) ser.push({ data: best.cum, color: 'var(--green)', w: 1.5, op: .6, dash: 0 });
+  if (act) ser.push({ data: act.cum, color: 'var(--green)', w: 3.5, label: 'most' });
+  lineChart($('#c1'), ser, { right: 84, ystep: m => m > 2 ? .5 : .25, yfmt: v => num(v, v % 1 ? 1 : 0) + '%' });
+  document.querySelectorAll('#et button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#et button').forEach(x => x.setAttribute('aria-pressed', x === b));
+    document.querySelectorAll('section[data-s]').forEach(s => s.hidden = s.dataset.s !== b.dataset.t);
+    if (b.dataset.t === 'nov' && g && !$('#c2').innerHTML) {
+      const lastM = Math.max(0, ...g.measured.map(m => m.day));
+      const days = Math.min(g.target.M.length, Math.max(21, (f ? f.day : 0) + 14, lastM + 14));
+      const md = sx => { const arr = Array(days).fill(null); g.measured.filter(m => m.sex === sx && m.day >= 0 && m.day < days).forEach(m => arr[m.day] = m.avg_g / 1000); return arr; };
+      lineChart($('#c2'), [{ data: g.target.M.slice(0, days), color: 'var(--night)', w: 2.5, label: 'bak' }, { data: g.target.F.slice(0, days), color: 'var(--red)', w: 2.5, label: 'tojó' },
+        { data: md('M'), color: 'var(--night)', dots: 1 }, { data: md('F'), color: 'var(--red)', dots: 1 }], { x0: 0, right: 44, ystep: m => m > 4 ? 1 : m > 1.5 ? .5 : .25, yfmt: v => num(v, 2) });
+    }
+    if (b.dataset.t === 'tak' && f && !$('#c3').innerHTML && f.daily.length) {
+      const arr = Array(f.daily[f.daily.length - 1].day).fill(null); f.daily.forEach(x => arr[x.day - 1] = x.t);
+      lineChart($('#c3'), [{ data: arr, color: 'var(--straw)', w: 3 }], { ystep: m => m > 4 ? 1 : m > 1 ? .5 : .1, yfmt: v => num(v, 1) });
+    }
+  });
+}
+
+// ---------- Több ----------
+async function vTob() {
+  const me = S.boot.me;
+  shell(`<h2>Több</h2>
+  ${isMgr() ? '<a class="box" href="#naplo" style="display:block;color:inherit;text-decoration:none"><b>Napló</b><div class="muted">Ki, mit, mikor írt be vagy javított.</div></a>' : ''}
+  <a class="box" href="#beall" style="display:block;color:inherit;text-decoration:none"><b>${isMgr() ? 'Beállítások' : 'Profilom'}</b><div class="muted">${isMgr() ? 'Dolgozók és szerepkörök, rotációk, silók, riasztási határok, takarmányfázisok, célgörbe.' : 'Ki vagy a rendszerben, és ki a telep többi dolgozója.'}</div></a>
+  <div class="card"><b>${esc(me.name)}</b> · ${ROLE[me.role]}<div class="muted">Minden beírásod a neveddel és az idővel együtt kerül a naplóba.</div></div>
+  <h3>Értesítések a telefonra</h3>${pushCard(me)}
+  <h3>Telepítés</h3><div id="inst"></div>
+  <button class="btn sec w" id="lo" style="margin-top:14px">Kijelentkezés</button>`);
+  installBox($('#inst'), true);
+  $('#lo').onclick = () => EF.logout();
+  const tb = $('#ntest'); if (tb) tb.onclick = () => { EF.ntfy(tb.dataset.t, 'Eszes Farm', 'Szia ' + me.name + '! Működnek az értesítések. 🦃'); toast('Próbaüzenet elküldve'); };
+  document.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Kimásolva'); } catch { toast('Nem sikerült másolni, írd be kézzel.', true); } });
+}
+function pushCard(me) {
+  const p = (EF.S.config.people || {})[me.id] || {}, topic = p.topic, farm = EF.S.config.farmTopic;
+  if (!topic) return '<p class="muted">Nincs még értesítési csatornád. Szólj a tulajnak.</p>';
+  const row = (t, l) => `<div class="row" style="gap:8px;margin-top:6px"><code style="flex:1;overflow-wrap:anywhere;background:var(--bg);padding:6px 8px;border-radius:8px">${esc(t)}</code><button class="btn sec small" data-copy="${esc(t)}">Másol</button></div><div class="muted" style="font-size:13px">${l}</div>`;
+  return `<div class="card"><b>Így kapsz értesítést és ébresztőt</b>
+  <ol style="margin:6px 0 0;padding-left:20px"><li>Töltsd le az ingyenes <b>ntfy</b> appot (App Store vagy Google Play).</li><li>Az appban nyomd meg a <b>+</b> gombot, és írd be ezt a csatornanevet:</li></ol>
+  ${row(topic, 'A saját csatornád: új feladat, időzített ébresztő.')}
+  ${row(farm, 'Közös csatorna: a „bárki” feladatok. Ezt is add hozzá.')}
+  <div class="muted" style="font-size:13px;margin-top:8px">A csatorna neve olyan, mint egy jelszó: ne add tovább. Ébresztőhöz az ntfy app beállításaiban engedélyezd a hangos, sürgős értesítést.</div>
+  <button class="btn small" id="ntest" data-t="${esc(topic)}" style="margin-top:10px">Próbaértesítés küldése</button></div>`;
+}
+// ---------- telepítés a kezdőképernyőre (PWA) ----------
+let instEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instEvt = e; const el = $('#instm') || $('#inst'); if (el) installBox(el, !!$('#inst')); });
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function installBox(el, always) {
+  if (!el) return;
+  let hid = false; try { hid = !always && localStorage.getItem('ef-inst-x') === '1'; } catch { /* nincs tár */ }
+  if (standalone()) { el.innerHTML = always ? '<div class="card"><b>Appként fut</b><div class="muted">Az Eszes Farm a kezdőképernyőről indul.</div></div>' : ''; return; }
+  if (hid) { el.innerHTML = ''; return; }
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  el.innerHTML = `<div class="card alert ok"><b>Tedd ki az Eszes Farmot a kezdőképernyőre</b><span>${instEvt ? 'Egy gombnyomás, és saját ikonnal, teljes képernyőn indul, mint egy app.' : ios ? 'Safariban nyomd meg a Megosztás gombot (négyzet felfelé nyíllal), majd: Főképernyőhöz adás.' : 'A böngésző menüjében (⋮) válaszd: Alkalmazás telepítése vagy Hozzáadás a kezdőképernyőhöz.'}</span>
+    ${instEvt ? '<button class="btn small" id="instb" style="margin-top:8px;display:block">Telepítés</button>' : ''}${always ? '' : '<button class="btn sec small" id="instx" style="margin-top:6px">Most nem</button>'}</div>`;
+  if ($('#instb')) $('#instb').onclick = async () => { instEvt.prompt(); const r = await instEvt.userChoice.catch(() => null); instEvt = null; if (r && r.outcome === 'accepted') toast('Telepítve, megtalálod a kezdőképernyőn'); installBox(el, always); };
+  if ($('#instx')) $('#instx').onclick = () => { try { localStorage.setItem('ef-inst-x', '1'); } catch { /* nincs tár */ } el.innerHTML = ''; };
+}
+
+async function vNaplo() {
+  const uid = S.auid || '';
+  const rows = await api('/audit?limit=200' + (uid ? '&user_id=' + uid : ''));
+  const fmtD = d => { if (!d) return ''; try { const o = JSON.parse(d); return Object.entries(o).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(' → ') : typeof v === 'object' && v ? Object.entries(v).map(([a, b]) => `${a} ${Array.isArray(b) ? b.join(' → ') : b}`).join(', ') : v}`).join(' · '); } catch { return d; } };
+  shell(`<h2>Napló</h2>
+  <label class="f">Szűrés személyre<select id="au"><option value="">Mindenki</option>${S.boot.users.map(u => `<option value="${u.id}" ${String(u.id) === String(uid) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>
+  ${rows.length ? rows.map(r => `<div class="log"><span class="tm">${new Date(r.ts.replace(' ', 'T') + 'Z').toLocaleString('hu-HU', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Budapest' })}</span> <b>${esc(r.name || '–')}</b> ${esc(r.action)}: ${esc(r.entity)}<div class="dt">${esc(fmtD(r.detail))}</div></div>`).join('') : '<div class="empty">Még nincs bejegyzés.</div>'}`);
+  $('#au').onchange = e => { S.auid = e.target.value; route(); };
+}
+
+async function vBeall() {
+  const me = S.boot.me;
+  const mg = isMgr();
+  const [users, rots, std] = mg ? await Promise.all([api('/users'), api('/rotations'), api('/growth-standard')]) : [[], [], []];
+  const st = S.boot.settings, ph = S.boot.phases;
+  const SET = [['mortality_factor', 'Elhullás riasztás: az átlag hányszorosa fölött', .1], ['mortality_min', 'Elhullás riasztás: legalább ennyi db/nap', 1], ['water_dev_pct', 'Víz eltérés (%)', 1], ['gas_dev_pct', 'Gáz eltérés (%)', 1], ['growth_dev_pct', 'Célsúlytól eltérés (%)', 1], ['feed_lead_days', 'Táp szállítási idő (nap)', 1], ['gas_lead_days', 'Gáz szállítási idő (nap)', 1], ['rearing_days', 'Előnevelés hossza (nap)', 1]];
+  const people = mg ? users : S.boot.users;
+  const owner = me.role === 'owner';
+  shell(`<h2>${mg ? 'Beállítások' : 'Profilom'}</h2>
+  <div class="card"><b>${esc(me.name)}</b> · ${ROLE[me.role]}</div>
+  <form class="box" id="pw"><h4>Saját jelszó</h4><div class="fields"><label class="f">Régi jelszó<input type="password" name="o" autocomplete="current-password" required></label><label class="f">Új jelszó<input type="password" name="n" autocomplete="new-password" minlength="6" required></label></div><button class="btn small" style="margin-top:10px">Csere</button></form>
+  ${mg ? `<h3>Dolgozók</h3>
+  <div class="scroll"><table><tbody>${people.map(u => `<tr><td>${esc(u.name)}<div class="muted">${esc(u.username)}</div></td><td><span class="pill ${u.role}">${ROLE[u.role]}</span>${u.active ? '' : ' <span class="pill">letiltva</span>'}</td>
+    <td class="n">${owner && u.role !== 'owner' ? `<button class="btn sec small" data-role="${esc(u.id)}" data-v="${u.role === 'worker' ? 'manager' : 'worker'}">${u.role === 'worker' ? 'Telepvezető legyen' : 'Dolgozó legyen'}</button> <button class="btn sec small" data-act="${esc(u.id)}" data-v="${u.active ? 0 : 1}">${u.active ? 'Letilt' : 'Engedélyez'}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+  ${owner ? `<form class="box" id="nu" style="margin-top:10px"><h4>Új profil</h4><div class="fields">
+    <label class="f">Név<input name="name" required maxlength="80"></label><label class="f">Felhasználónév<input name="username" required pattern="[a-z0-9._\\-]{3,40}" autocapitalize="none" placeholder="pl. kovacs.peter"></label>
+    <label class="f">Kezdő jelszó<input name="password" required minlength="6"></label>
+    <label class="f">Szerepkör<select name="role"><option value="worker">Dolgozó</option><option value="manager">Telepvezető</option></select></label></div>
+    <button class="btn small" style="margin-top:10px">Létrehozás</button>
+    <p class="muted" style="margin:8px 0 0">Add meg neki a felhasználónevet és a jelszót, meg az app linkjét. Elfelejtett jelszónál tiltsd le a régit, és hozz létre új profilt.</p></form>` : '<p class="muted">Új profilt a tulaj hozhat létre.</p>'}` : ''}
+  ${mg ? `
+  <h3>Rotációk</h3>
+  ${owner ? `<div class="box"><h4>Korábbi rotációk betöltése <small>${EF.S.history.length ? EF.S.history.length + ' rotáció van bent' : 'még üres'}</small></h4><label class="f">Az Excelből készült fájl (eszes-farm-elozmenyek.json)<input type="file" id="hf" accept=".json,application/json"></label></div>` : ''}
+  ${rots.map(r => `<div class="row log"><div class="grow"><b>${esc(r.name)}</b> <span class="muted">${huDate(r.start_date)} · ${r.stalls} istálló${r.historical ? ' · Excelből' : ''}</span></div>${r.active ? '<span class="pill owner">aktív</span>' : r.historical ? '' : `<button class="btn sec small" data-rot="${r.id}">Aktívvá tesz</button>`}</div>`).join('')}
+  <form class="box" id="nr" style="margin-top:10px"><h4>Új rotáció indítása</h4><div class="fields">
+    <label class="f">Név<input name="name" required maxlength="60" placeholder="pl. 2027.01.15"></label><label class="f">Betelepítés napja<input name="start_date" type="date" required value="${S.boot.today}"></label></div>
+    <div id="stl"></div><button type="button" class="btn sec small" id="adds" style="margin-top:8px">+ Istálló</button>
+    <button class="btn small w" style="margin-top:10px">Rotáció indítása</button></form>
+
+  <h3>Silók</h3>
+  ${S.boot.silos.map(s => `<div class="row log"><div class="grow"><b>${esc(s.name)}</b> <span class="muted">${num(s.capacity_t)} t</span></div><button class="btn sec small" data-sil="${s.id}">Kivesz</button></div>`).join('') || '<p class="muted">Még nincs siló.</p>'}
+  <form class="box" id="ns" style="margin-top:10px"><h4>Új siló</h4><div class="fields"><label class="f">Név<input name="name" required maxlength="40" placeholder="pl. 1. siló"></label><label class="f">Kapacitás (t)<input name="cap" type="number" step="any" min="1" required value="12"></label></div><button class="btn small" style="margin-top:10px">Hozzáadás</button></form>
+
+  <h3>Riasztási határok</h3>
+  <form class="box" id="sf"><div class="fields">${SET.map(([k, l, s]) => `<label class="f">${l}<input name="${k}" type="number" step="${s}" min="0" value="${st[k] ?? ''}"></label>`).join('')}</div><button class="btn small" style="margin-top:10px">Mentés</button></form>
+
+  <h3>Takarmányfázisok</h3>
+  <form class="box" id="pf"><div id="phl">${ph.map(p => phaseRow(p)).join('')}</div><button type="button" class="btn sec small" id="addp" style="margin-top:8px">+ Fázis</button> <button class="btn small" style="margin-top:8px">Mentés</button>
+  <p class="muted">Igazítsd a takarmánygyártó ajánlásához.</p></form>
+
+  <h3>Célgörbe (élősúly kg, heti takarmány kg/madár)</h3>
+  <form class="box" id="gf"><div class="scroll"><table><thead><tr><th>Hét</th><th>Bak súly</th><th>Bak takarmány</th><th>Tojó súly</th><th>Tojó takarmány</th></tr></thead><tbody>
+  ${[...new Set(std.map(r => r.week))].map(w => { const m = std.find(r => r.week === w && r.sex === 'M') || {}, f = std.find(r => r.week === w && r.sex === 'F') || {};
+    return `<tr data-w="${w}"><td>${w}.</td><td><input name="mw" type="number" step="any" value="${m.weight_kg ?? ''}"></td><td><input name="mf" type="number" step="any" value="${m.feed_week_kg ?? ''}"></td><td><input name="fw" type="number" step="any" value="${f.weight_kg ?? ''}"></td><td><input name="ff" type="number" step="any" value="${f.feed_week_kg ?? ''}"></td></tr>`; }).join('')}
+  </tbody></table></div><button class="btn small" style="margin-top:10px">Mentés</button><p class="muted">Alapérték: Hybrid Converter kereskedelmi teljesítménycélok. Írd át a saját fajtádra vagy az integrátor adataira.</p></form>` : ''}`);
+
+  $('#pw').onsubmit = async e => { e.preventDefault(); const f = e.target;
+    try { await api('/me/password', { method: 'POST', body: { old_password: f.o.value, new_password: f.n.value } }); toast('Jelszó megváltoztatva'); f.reset(); } catch (er) { toast(er.message, true); } };
+  if (!mg) return;
+  const act = async (fn, msg) => { try { await fn(); toast(msg); await refreshBoot(); route(); } catch (e) { toast(e.message, true); } };
+  document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => act(() => api('/users/' + b.dataset.act, { method: 'PATCH', body: { active: b.dataset.v === '1' } }), 'Mentve'));
+  document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => act(() => api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.v } }), 'Szerepkör mentve'));
+  const hf = $('#hf'); if (hf) hf.onchange = async () => { try { const data = JSON.parse(await hf.files[0].text()); const r = await api('/history', { method: 'PUT', body: Array.isArray(data) ? data : data.rotations }); toast(r.count + ' rotáció betöltve'); route(true); } catch (e) { toast(e.message || 'Hibás fájl', true); } };
+  const nu = $('#nu'); if (nu) nu.onsubmit = e => { e.preventDefault(); const f = e.target; act(() => api('/users', { method: 'POST', body: { name: f.name.value, username: f.username.value.trim().toLowerCase(), password: f.password.value, role: f.role.value } }), 'Profil létrehozva'); };
+  const stl = $('#stl');
+  const addStall = () => { const i = stl.children.length + 1; stl.insertAdjacentHTML('beforeend', `<div class="fields" style="margin-top:8px"><label class="f">Istálló<input name="sn" value="${i}. istálló" maxlength="40"></label><label class="f">Bak (db)<input name="sm" type="number" min="0" required></label><label class="f">Tojó (db)<input name="sf" type="number" min="0" required></label></div>`); };
+  for (let i = 0; i < 3; i++) addStall();
+  $('#adds').onclick = addStall;
+  $('#nr').onsubmit = e => { e.preventDefault(); const f = e.target;
+    const stalls = [...stl.children].map(c => ({ name: c.querySelector('[name=sn]').value, placed_male: Number(c.querySelector('[name=sm]').value), placed_female: Number(c.querySelector('[name=sf]').value) }));
+    act(() => api('/rotations', { method: 'POST', body: { name: f.name.value, start_date: f.start_date.value, stalls } }), 'Rotáció elindítva'); };
+  document.querySelectorAll('[data-rot]').forEach(b => b.onclick = () => act(() => api('/rotations/' + b.dataset.rot, { method: 'PATCH', body: { active: true } }), 'Aktív rotáció átállítva'));
+  document.querySelectorAll('[data-sil]').forEach(b => b.onclick = () => act(() => api('/silos/' + b.dataset.sil, { method: 'PATCH', body: { active: false } }), 'Siló kivéve'));
+  $('#ns').onsubmit = e => { e.preventDefault(); const f = e.target; act(() => api('/silos', { method: 'POST', body: { name: f.name.value, capacity_t: Number(f.cap.value) } }), 'Siló hozzáadva'); };
+  $('#sf').onsubmit = e => { e.preventDefault(); const body = {}; for (const [k] of SET) body[k] = Number(e.target[k].value); act(() => api('/settings', { method: 'PUT', body }), 'Beállítások mentve'); };
+  $('#addp').onclick = () => $('#phl').insertAdjacentHTML('beforeend', phaseRow({ name: '', from_day: '', to_day: '' }));
+  $('#pf').onsubmit = e => { e.preventDefault(); const body = [...$('#phl').children].map(c => ({ name: c.querySelector('[name=pn]').value, from_day: Number(c.querySelector('[name=pa]').value), to_day: Number(c.querySelector('[name=pb]').value) })).filter(p => p.name);
+    act(() => api('/phases', { method: 'PUT', body }), 'Fázisok mentve'); };
+  $('#gf').onsubmit = e => { e.preventDefault(); const body = [];
+    document.querySelectorAll('#gf tr[data-w]').forEach(tr => { const w = Number(tr.dataset.w), v = n => tr.querySelector(`[name=${n}]`).value;
+      if (v('mw')) body.push({ week: w, sex: 'M', weight_kg: Number(v('mw')), feed_week_kg: Number(v('mf') || 0) });
+      if (v('fw')) body.push({ week: w, sex: 'F', weight_kg: Number(v('fw')), feed_week_kg: Number(v('ff') || 0) }); });
+    act(() => api('/growth-standard', { method: 'PUT', body }), 'Célgörbe mentve'); };
+}
+const phaseRow = p => `<div class="fields" style="margin-top:6px"><label class="f">Fázis<input name="pn" value="${esc(p.name)}" maxlength="40"></label><label class="f">Első nap<input name="pa" type="number" min="1" value="${p.from_day}"></label><label class="f">Utolsó nap<input name="pb" type="number" min="1" value="${p.to_day}"></label></div>`;
+
+const VIEWS = { szia: vSzia, ma: vMa, rog: vRog, fel: vFel, bea: vBea, ele: vEle, tob: vTob, naplo: vNaplo, beall: vBeall };
+async function refreshBoot() { S.boot = await api('/bootstrap'); }
+// a közös adatbázis minden változásakor újrarajzol, de nem írja felül a félig kitöltött űrlapot
+let reT, routed = false;
+document.addEventListener('input', e => { if (e.target.closest('#main form')) S.dirty = true; });
+function onData() {
+  const st = EF.S;
+  if (st.err && !st.ready) return renderGate('Nem sikerült csatlakozni', st.err, true);
+  if (!st.ready) return;
+  const me = EF.me();
+  if (!st.config) return renderGate('Még nincs telep', 'Ezzel a fiókkal nincs létrehozott telep. Jelentkezz ki, és válaszd a „telep létrehozása” lehetőséget.', true);
+  if (!me.role) return renderGate('A profilod le van tiltva', 'Szólj a tulajnak, ha ez tévedés.', true);
+  clearTimeout(reT);
+  reT = setTimeout(async () => {
+    const a = document.activeElement;
+    const busy = S.dirty || (a && a.closest && a.closest('#main') && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
+    try { await refreshBoot(); } catch (e) { return renderGate('Hiba', e.message); }
+    if (!routed) { routed = true; await new Promise(r => setTimeout(r, Math.max(0, T0 + 1400 - Date.now()))); return route(); }
+    if (!busy) route(true);
+  }, 300);
+}
+const T0 = Date.now();
+async function start() {
+  S.first = !location.hash || location.hash === '#';
+  const u = await EF.authState();
+  if (!u) { await new Promise(r => setTimeout(r, Math.max(0, T0 + 1200 - Date.now()))); return renderLogin(); }
+  await EF.init(onData);
+  onData();
+}
+window.addEventListener('hashchange', () => route());
+start();
+})();

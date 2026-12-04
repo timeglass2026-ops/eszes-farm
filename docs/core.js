@@ -1,0 +1,612 @@
+// ===== Eszes Farm – adatréteg a Firebase (Firestore) adatbázison =====
+// Mindenki csak a saját ev/<…>_<azonosító> dokumentumaiba ír (ezt a firestore.rules kényszeríti ki),
+// ezért senki nem írhatja felül más bejegyzését. A tulaj a config/main dokumentumban kezeli a profilokat és a szerepköröket.
+// Az érvényes állapotot minden telefon maga számolja ki az összes bejegyzésből.
+// Bejegyzések: heti dokumentum (w<hét>_<uid>) a napi adatokhoz, és egy állandó (c_<uid>) a beállítás jellegűekhez.
+window.EF = (() => {
+const DAY = 864e5;
+const toMs = d => Date.parse(d + 'T00:00:00Z');
+const addDays = (d, n) => new Date(toMs(d) + n * DAY).toISOString().slice(0, 10);
+const diffDays = (a, b) => Math.round((toMs(a) - toMs(b)) / DAY);
+const hd = d => d ? d.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$1. $2. $3.') : d;
+const fmt = (n, d = 0) => Number(n).toLocaleString('hu-HU', { maximumFractionDigits: d, minimumFractionDigits: d });
+function nowParts() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Budapest', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date()).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+}
+class ApiError extends Error { constructor(status, m) { super(m); this.status = status; } }
+const bad = m => new ApiError(400, m);
+const forbid = m => new ApiError(403, m);
+
+const DEFAULT_SETTINGS = { feed_lead_days: 2, gas_lead_days: 3, mortality_factor: 1.5, mortality_min: 5, water_dev_pct: 25, gas_dev_pct: 25, growth_dev_pct: 8, rearing_days: 42 };
+const GROWTH = { M: [[0.16, 0.17], [0.36, 0.22], [0.73, 0.45], [1.34, 0.76], [2.06, 0.97], [2.94, 1.26], [3.99, 1.57], [5.10, 1.81]],
+  F: [[0.15, 0.17], [0.38, 0.29], [0.71, 0.44], [1.16, 0.64], [1.71, 0.87], [2.49, 1.21], [3.33, 1.46], [4.27, 1.69]] };
+const PHASES = [['Indító 1', 1, 14], ['Indító 2', 15, 28], ['Nevelő 1', 29, 42], ['Nevelő 2', 43, 56]];
+const KEEP_WEEKS = 10;            // ennyi hétnyi napi bejegyzést tölt be (a lezárt rotációk archívumban maradnak)
+const CFG_WK = 999999;            // az állandó dokumentum „hete”, hogy ugyanaz a lekérdezés hozza
+const weekNo = (ms = Date.now()) => Math.floor(ms / DAY / 7);
+const EMAIL_DOMAIN = '@eszes-farm.app';
+const NTFY = 'https://ntfy.sh/';
+const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch'];
+const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift'];
+
+// ---------- állapot ----------
+const S = { db: null, user: null, me: null, myId: null, isOwner: false, config: null, history: [], ev: new Map(), ready: false, listeners: new Set(), err: null, pendingMine: null };
+const notify = () => { invalidate(); S.listeners.forEach(f => { try { f(); } catch (e) { console.error(e); } }); };
+let ver = 0; const memo = new Map();
+function invalidate() { ver++; memo.clear(); }
+const cached = (k, fn) => { if (!memo.has(k)) memo.set(k, fn()); return memo.get(k); };
+
+function roleOf(uid) {
+  if (!uid) return null;
+  if (S.config && S.config.owner === uid) return 'owner';
+  const p = S.config && S.config.people && S.config.people[uid];
+  return p && p.active !== false ? p.role : null;
+}
+const nameOf = uid => (S.config && S.config.people && S.config.people[uid] && S.config.people[uid].name) || 'Ismeretlen';
+
+// ---------- az összes bejegyzés feloldása ----------
+function allRecords() {
+  return cached('all', () => {
+    const out = [];
+    for (const [, doc] of S.ev) for (const [key, r] of Object.entries(doc.r || {})) if (r && r.ty) out.push({ ...r, _key: key, author: doc.author });
+    out.sort((a, b) => a.ts - b.ts || (a._key < b._key ? -1 : 1));
+    return out;
+  });
+}
+// Eldönti, melyik bejegyzés érvényes egy adott kulcsra; a többit naplózza.
+function resolve() {
+  return cached('resolve', () => {
+    const groups = new Map(), log = [];
+    for (const r of allRecords()) {
+      const role = roleOf(r.author);
+      let ok = !!role, why = role ? '' : 'nincs szerepköre';
+      if (ok && MGR_TYPES.includes(r.ty) && role === 'worker') { ok = false; why = 'dolgozó nem módosíthatja'; }
+      const g = groups.get(r.ty + '|' + r.k);
+      if (ok && ['entry', 'farm', 'siloread', 'weigh'].includes(r.ty) && role === 'worker') {
+        const day = new Date(r.ts).toISOString().slice(0, 10);
+        if (r.date < addDays(day, -1)) { ok = false; why = 'dolgozó csak mai/tegnapi napot írhat'; }
+        else if (g && g.cur && g.cur.author !== r.author) { ok = false; why = 'más rögzítette'; }
+      }
+      if (ok && r.ty === 'mood' && r.k.split('@')[0] !== r.author) { ok = false; why = 'csak a saját hangulatát írhatja'; }
+      if (ok && r.ty === 'done' && role === 'worker') {
+        const t = groups.get('task|' + r.k);
+        if (t && t.cur && t.cur.assignee && t.cur.assignee !== r.author) { ok = false; why = 'nem az ő feladata'; }
+      }
+      if (ok) { const prev = g && g.cur; groups.set(r.ty + '|' + r.k, { cur: r, first: g ? g.first : r }); log.push({ r, prev, ok: true }); }
+      else log.push({ r, ok: false, why });
+    }
+    const cur = ty => [...groups.entries()].filter(([k]) => k.startsWith(ty + '|')).map(([, g]) => g.cur);
+    return { cur, log };
+  });
+}
+
+// ---------- táblák ----------
+function tables() {
+  return cached('tables', () => {
+    const R = resolve();
+    const rotations = [], stalls = [], entries = [];
+    const addHist = (h, historical) => {
+      const rid = (historical ? 'h:' : 'a:') + (h.id || h.name);
+      if (rotations.some(r => r.id === rid)) return;
+      rotations.push({ id: rid, name: h.name, start_date: h.start, active: false, historical: true, excel: historical });
+      const sid = rid + ':s';
+      stalls.push({ id: sid, rotation_id: rid, name: 'Teljes telep', placed_male: h.placed_male, placed_female: h.placed_female });
+      (h.days || []).forEach((d, i) => entries.push({ stall_id: sid, date: d.date || addDays(h.start, i + 1), dead_male: d.dead_male ?? d[0], dead_female: d.dead_female ?? d[1] }));
+    };
+    (S.history || []).forEach(h => addHist(h, true));
+    const archived = new Set();
+    for (const a of R.cur('arch')) if (!a.deleted) { addHist({ ...a.data, id: a.k }, false); archived.add(a.k); }
+    const rots = R.cur('rot').filter(r => !r.deleted && !archived.has(r.k)).sort((a, b) => (a.start_date < b.start_date ? -1 : 1));
+    const activeId = (R.cur('activerot')[0] || {}).rot;
+    for (const r of rots) {
+      rotations.push({ id: r.k, name: r.name, start_date: r.start_date, active: false, historical: false });
+      r.stalls.forEach((s, i) => stalls.push({ id: r.k + ':' + i, rotation_id: r.k, name: s.name, placed_male: s.placed_male, placed_female: s.placed_female }));
+    }
+    const live = rotations.filter(r => !r.historical);
+    const act = live.find(r => r.id === activeId) || (activeId === 'none' ? null : live[live.length - 1]);
+    if (act) act.active = true;
+    rotations.sort((a, b) => (a.start_date < b.start_date ? -1 : 1));
+    for (const e of R.cur('entry')) entries.push({ stall_id: e.stall, date: e.date, dead_male: e.dm, dead_female: e.df, water_meter: e.wm ?? null, note: e.note || '', user_id: e.author, ts: e.ts });
+    const farm = R.cur('farm').map(f => ({ rotation_id: f.rot, date: f.date, gas_meter: f.gas ?? null, gas_tank_pct: f.tank ?? null, medication: f.med || '', user_id: f.author, ts: f.ts }));
+    const silos = R.cur('silodef').filter(s => !s.deleted).map(s => ({ id: s.k, name: s.name, capacity_t: s.cap, active: s.active !== false }));
+    const siloReadings = R.cur('siloread').map(s => ({ silo_id: s.silo, date: s.date, level_t: s.level, delivered_t: s.del || 0, user_id: s.author, ts: s.ts }));
+    const weighings = R.cur('weigh').map(w => ({ stall_id: w.stall, date: w.date, sex: w.sex, avg_g: w.g, sample_n: w.n || 0, user_id: w.author, ts: w.ts }));
+    const st = R.cur('settings')[0];
+    const settings = { ...DEFAULT_SETTINGS, ...(st ? st.values : {}) };
+    const ph = R.cur('phases')[0];
+    const phases = (ph ? ph.list : PHASES.map(([name, from_day, to_day]) => ({ name, from_day, to_day }))).map((p, i) => ({ id: i + 1, ...p }));
+    const gr = R.cur('growth')[0];
+    const growth = gr ? gr.rows : [...GROWTH.M.map(([w, f], i) => ({ week: i + 1, sex: 'M', weight_kg: w, feed_week_kg: f })), ...GROWTH.F.map(([w, f], i) => ({ week: i + 1, sex: 'F', weight_kg: w, feed_week_kg: f }))];
+    const doneMap = new Map(R.cur('done').map(d => [d.k, d]));
+    const tasks = R.cur('task').filter(t => !t.deleted).map(t => { const d = doneMap.get(t.k); const done = !!(d && d.done);
+      return { id: t.k, title: t.title, date: t.date, at: t.at || '', assignee_id: t.assignee || null, created_by: t.author, done, done_by: done ? d.author : null, done_at: done ? new Date(d.ts).toISOString() : null }; });
+    const shifts = R.cur('shift').filter(s => s.kind).map(s => ({ user_id: s.uid, date: s.date, kind: s.kind }));
+    const moods = R.cur('mood').map(m => ({ user_id: m.author, date: m.date, mood: m.mood, note: m.note || '', ts: m.ts }));
+    return { rotations, stalls, entries, farm, silos, siloReadings, weighings, settings, phases, growth, tasks, shifts, moods };
+  });
+}
+
+// ---------- elemzés (a szerveres változat átirata) ----------
+function rotationSeries(T, rot) {
+  const stalls = T.stalls.filter(s => s.rotation_id === rot.id);
+  const ids = new Set(stalls.map(s => s.id));
+  const placed = stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0);
+  const placedMale = stalls.reduce((a, s) => a + s.placed_male, 0);
+  const byDay = [];
+  for (const e of T.entries) if (ids.has(e.stall_id)) { const d = diffDays(e.date, rot.start_date); if (d >= 1) { const v = byDay[d - 1] || (byDay[d - 1] = { m: 0, f: 0 }); v.m += e.dead_male; v.f += e.dead_female; } }
+  let tm = 0, tf = 0; const daily = [], cum = [];
+  for (let i = 0; i < byDay.length; i++) { const v = byDay[i] || { m: 0, f: 0 }; tm += v.m; tf += v.f; daily.push(v.m + v.f); cum.push(placed ? (tm + tf) / placed * 100 : 0); }
+  return { id: rot.id, name: rot.name, start_date: rot.start_date, active: !!rot.active, historical: !!rot.historical, placed, placed_male: placedMale, placed_female: placed - placedMale,
+    stalls: stalls.length, dead: tm + tf, dead_male: tm, dead_female: tf, pct: placed ? (tm + tf) / placed * 100 : 0,
+    pct_male: placedMale ? tm / placedMale * 100 : 0, pct_female: placed - placedMale ? tf / (placed - placedMale) * 100 : 0, days: byDay.length, daily, cum };
+}
+const allSeries = T => cached('series', () => T.rotations.map(r => rotationSeries(T, r)));
+function baseline(series, excludeId) {
+  const done = series.filter(s => s.id !== excludeId && !s.active && s.placed && s.days >= 30);
+  const max = Math.max(0, ...done.map(s => s.days)); const rate = [], avgCum = [];
+  for (let i = 0; i < max; i++) { const v = done.filter(s => i < s.days).map(s => s.daily[i] / s.placed); rate.push(v.length >= 3 ? v.reduce((a, b) => a + b, 0) / v.length : null); }
+  for (let i = 0; i < max; i++) { const v = done.filter(s => i < s.days).map(s => s.cum[i]); if (v.length < 3) break; avgCum.push(v.reduce((a, b) => a + b, 0) / v.length); }
+  return { rate, avgCum };
+}
+const activeRot = T => T.rotations.find(r => r.active) || null;
+function meterUsage(rows, key) {
+  const out = [];
+  for (let i = 1; i < rows.length; i++) { const a = rows[i - 1], b = rows[i]; if (a[key] == null || b[key] == null) continue; const d = diffDays(b.date, a.date); if (d <= 0) continue; const u = (b[key] - a[key]) / d; if (u >= 0) out.push({ date: b.date, use: u }); }
+  return out;
+}
+function siloForecast(T, today) {
+  return T.silos.filter(s => s.active).sort((a, b) => a.name.localeCompare(b.name, 'hu')).map(s => {
+    const rows = T.siloReadings.filter(r => r.silo_id === s.id && r.date <= today).sort((a, b) => a.date < b.date ? -1 : 1).slice(-8);
+    const last = rows[rows.length - 1]; let used = 0, span = 0;
+    for (let i = 1; i < rows.length; i++) { const d = diffDays(rows[i].date, rows[i - 1].date), c = rows[i - 1].level_t + rows[i].delivered_t - rows[i].level_t; if (d > 0 && c >= 0) { used += c; span += d; } }
+    const rate = span ? used / span : null, left = last && rate ? last.level_t / rate : null;
+    return { id: s.id, name: s.name, capacity_t: s.capacity_t, level_t: last ? last.level_t : null, last_date: last ? last.date : null, rate_t_day: rate, days_left: left, empty_date: left != null ? addDays(last.date, Math.floor(left)) : null };
+  });
+}
+function gasForecast(T, rot, today) {
+  if (!rot) return null;
+  const rows = T.farm.filter(f => f.rotation_id === rot.id && f.date <= today && f.gas_tank_pct != null).sort((a, b) => a.date < b.date ? -1 : 1).slice(-8);
+  if (!rows.length) return null;
+  const last = rows[rows.length - 1]; let drop = 0, span = 0;
+  for (let i = 1; i < rows.length; i++) { const d = diffDays(rows[i].date, rows[i - 1].date), c = rows[i - 1].gas_tank_pct - rows[i].gas_tank_pct; if (d > 0 && c >= 0) { drop += c; span += d; } }
+  const rate = span ? drop / span : null, left = rate ? last.gas_tank_pct / rate : null;
+  return { pct: last.gas_tank_pct, date: last.date, rate_pct_day: rate, days_left: left, empty_date: left != null ? addDays(last.date, Math.floor(left)) : null };
+}
+function dashboard(T, today, hourNow) {
+  const st = T.settings, rot = activeRot(T), silos = siloForecast(T, today), gas = gasForecast(T, rot, today), alerts = [];
+  for (const s of silos) if (s.days_left != null && s.days_left <= st.feed_lead_days + 2)
+    alerts.push({ level: s.days_left <= st.feed_lead_days ? 'red' : 'warn', kind: 'feed', title: `Tápot rendelni: ${s.name}`, text: `Kb. ${fmt(s.days_left, 1)} nap múlva kiürül (${hd(s.empty_date)}). Szállítás ${st.feed_lead_days} nap.` });
+  if (gas && gas.days_left != null && gas.days_left <= st.gas_lead_days + 3)
+    alerts.push({ level: gas.days_left <= st.gas_lead_days ? 'red' : 'warn', kind: 'gas', title: `Gáz: ${fmt(gas.pct)}% a tartályban`, text: `A mostani fogyással kb. ${fmt(gas.days_left, 1)} nap. Szállítás ${st.gas_lead_days} nap.` });
+  if (!rot) return { rotation: null, today, alerts, silos, gas, stalls: [], kpi: null };
+  const series = allSeries(T), cur = series.find(s => s.id === rot.id), base = baseline(series, rot.id), day = diffDays(today, rot.start_date);
+  const stalls = T.stalls.filter(s => s.rotation_id === rot.id).sort((a, b) => a.name.localeCompare(b.name, 'hu'));
+  const stallOut = [];
+  for (const s of stalls) {
+    const mine = T.entries.filter(e => e.stall_id === s.id);
+    const e = mine.find(x => x.date === today);
+    const deadBefore = mine.filter(x => x.date < today).reduce((a, x) => a + x.dead_male + x.dead_female, 0);
+    const alive = s.placed_male + s.placed_female - deadBefore;
+    const r = day >= 1 ? base.rate[day - 1] : null, expected = r != null ? r * alive : null, dead = e ? e.dead_male + e.dead_female : null;
+    if (e && expected != null && dead >= st.mortality_min && dead > expected * st.mortality_factor)
+      alerts.push({ level: 'red', kind: 'mortality', title: `${s.name}: sok az elhullás`, text: `${dead} db ma, a korábbi rotációk ${day}. napi átlaga erre a létszámra kb. ${fmt(expected, 1)} db.` });
+    if (!e && hourNow >= 10 && day >= 1) alerts.push({ level: 'warn', kind: 'missing', title: `${s.name}: nincs még rögzítve`, text: 'A mai elhullás és vízóra még hiányzik.' });
+    const wrows = mine.filter(x => x.date <= today && x.water_meter != null).sort((a, b) => a.date < b.date ? -1 : 1).slice(-5);
+    const wu = meterUsage(wrows, 'water_meter'); let waterToday = null, waterAvg = null;
+    if (wu.length && wu[wu.length - 1].date === today) {
+      waterToday = wu[wu.length - 1].use; const prev = wu.slice(0, -1);
+      if (prev.length) { waterAvg = prev.reduce((a, b) => a + b.use, 0) / prev.length; const dev = waterAvg ? (waterToday - waterAvg) / waterAvg * 100 : 0;
+        if (Math.abs(dev) >= st.water_dev_pct) alerts.push({ level: 'warn', kind: 'water', title: `${s.name}: ${dev > 0 ? 'sok' : 'kevés'} a víz`,
+          text: `${fmt(waterToday)} l ma, az előző napok átlaga ${fmt(waterAvg)} l (${dev > 0 ? '+' : ''}${fmt(dev)}%).${Math.abs(dev) > 150 ? ' Ekkora eltérés valószínűleg elírás a vízóra-állásnál, nézd meg a rögzítést.' : ''}` }); }
+    }
+    stallOut.push({ id: s.id, name: s.name, placed: s.placed_male + s.placed_female, alive, dead_today: dead, expected_today: expected, water_today: waterToday, water_avg: waterAvg,
+      entry: e ? { ...e, user_name: e.user_id ? nameOf(e.user_id) : '' } : null });
+  }
+  const frows = T.farm.filter(f => f.rotation_id === rot.id && f.date <= today).sort((a, b) => a.date < b.date ? -1 : 1);
+  const gu = meterUsage(frows.filter(f => f.gas_meter != null).slice(-9), 'gas_meter'); let gasToday = null, gasAvg = null;
+  if (gu.length && gu[gu.length - 1].date === today) {
+    gasToday = gu[gu.length - 1].use; const prev = gu.slice(0, -1);
+    if (prev.length) { gasAvg = prev.reduce((a, b) => a + b.use, 0) / prev.length; const dev = gasAvg ? (gasToday - gasAvg) / gasAvg * 100 : 0;
+      if (Math.abs(dev) >= st.gas_dev_pct) alerts.push({ level: 'warn', kind: 'gasuse', title: `Gázfogyás ${dev > 0 ? 'magas' : 'alacsony'}`,
+        text: `${fmt(gasToday)} m³ ma, az előző napok átlaga ${fmt(gasAvg)} m³ (${dev > 0 ? '+' : ''}${fmt(dev)}%).${Math.abs(dev) > 150 ? ' Ekkora eltérés valószínűleg elírás a gázóra-állásnál.' : ''}` }); }
+  }
+  const lastFarm = frows[frows.length - 1];
+  const farm = lastFarm ? { ...lastFarm, user_name: nameOf(lastFarm.user_id) } : null;
+  alerts.sort((a, b) => (a.level === 'red' ? 0 : 1) - (b.level === 'red' ? 0 : 1));
+  const ai = day >= 1 ? base.avgCum[Math.min(day, base.avgCum.length) - 1] : null;
+  return { rotation: { id: rot.id, name: rot.name, start_date: rot.start_date, day, placed: cur.placed, stalls: stalls.length }, today, alerts, silos, gas, stalls: stallOut, farm,
+    kpi: { dead_today: stallOut.reduce((a, s) => a + (s.dead_today || 0), 0), cum_pct: cur.pct, avg_cum_pct: ai ?? null,
+      expected_today: stallOut.reduce((a, s) => a + (s.expected_today || 0), 0) || null, gas_today: gasToday, gas_avg: gasAvg,
+      water_today: stallOut.some(s => s.water_today != null) ? stallOut.reduce((a, s) => a + (s.water_today || 0), 0) : null } };
+}
+function std(T) { const by = { M: [], F: [] }; for (const r of [...T.growth].sort((a, b) => a.week - b.week)) by[r.sex][r.week - 1] = r; by.M = by.M.filter(Boolean); by.F = by.F.filter(Boolean); return by; }
+function targetWeight(s, sex, day) {
+  const a = s[sex]; if (!a.length) return null; const w = day / 7;
+  if (w <= 1) return 0.058 + (a[0].weight_kg - 0.058) * w;
+  const i = Math.floor(w), fr = w - i, n = a.length;
+  if (i >= n) return n > 1 ? a[n - 1].weight_kg + (a[n - 1].weight_kg - a[n - 2].weight_kg) * (w - n) : a[n - 1].weight_kg;
+  return a[i - 1].weight_kg + (a[i].weight_kg - a[i - 1].weight_kg) * fr;
+}
+function targetFeedDay(s, sex, day) { const a = s[sex]; if (!a.length || day < 1) return 0; return a[Math.min(Math.ceil(day / 7), a.length) - 1].feed_week_kg / 7; }
+function growth(T, rot) {
+  if (!rot) return null; const s = std(T), days = Math.max(T.settings.rearing_days || 42, 7), target = { M: [], F: [] };
+  for (let d = 0; d <= days; d++) { target.M.push(targetWeight(s, 'M', d)); target.F.push(targetWeight(s, 'F', d)); }
+  const stallName = new Map(T.stalls.filter(x => x.rotation_id === rot.id).map(x => [x.id, x.name]));
+  const measured = T.weighings.filter(w => stallName.has(w.stall_id)).sort((a, b) => a.date < b.date ? -1 : 1).map(w => {
+    const day = diffDays(w.date, rot.start_date), t = targetWeight(s, w.sex, day);
+    return { ...w, stall: stallName.get(w.stall_id), day, target_kg: t, dev_pct: t ? (w.avg_g / 1000 - t) / t * 100 : null }; });
+  return { target, measured };
+}
+function feedPlan(T, rot, today) {
+  if (!rot) return null; const s = std(T), phases = [...T.phases].sort((a, b) => a.from_day - b.from_day), end = T.settings.rearing_days || 42, day0 = diffDays(today, rot.start_date);
+  const st = T.stalls.filter(x => x.rotation_id === rot.id), ids = new Set(st.map(x => x.id));
+  const dead = T.entries.filter(e => ids.has(e.stall_id) && e.date < today);
+  const alive = { M: st.reduce((a, x) => a + x.placed_male, 0) - dead.reduce((a, e) => a + e.dead_male, 0), F: st.reduce((a, x) => a + x.placed_female, 0) - dead.reduce((a, e) => a + e.dead_female, 0) };
+  const phaseOf = d => phases.find(p => d >= p.from_day && d <= p.to_day) || null, daily = [];
+  for (let d = Math.max(day0, 1); d <= end; d++) { const p = phaseOf(d); daily.push({ day: d, date: addDays(rot.start_date, d), t: (alive.M * targetFeedDay(s, 'M', d) + alive.F * targetFeedDay(s, 'F', d)) / 1000, phase: p ? p.name : null }); }
+  const per_phase = phases.filter(p => p.from_day <= end).map(p => ({ ...p, start_date: addDays(rot.start_date, p.from_day), remaining_t: daily.filter(x => x.phase === p.name).reduce((a, x) => a + x.t, 0) }));
+  const stock = siloForecast(T, today).reduce((a, x) => a + (x.level_t || 0), 0);
+  let left = stock, runout = null; for (const x of daily) { left -= x.t; if (left < 0) { runout = x.date; break; } }
+  const next = phases.find(p => p.from_day > day0) || null;
+  return { day: day0, alive, stock_t: stock, model_daily_t: daily.length ? daily[0].t : 0, model_runout_date: runout, remaining_total_t: daily.reduce((a, x) => a + x.t, 0),
+    current_phase: phaseOf(day0), next_phase: next, next_phase_date: next ? addDays(rot.start_date, next.from_day) : null, per_phase, daily };
+}
+function recommendations(T, today, hourNow) {
+  const rot = activeRot(T), st = T.settings, out = [];
+  if (!rot) return [{ level: 'info', title: 'Nincs aktív rotáció', text: 'A Beállításokban indíts új rotációt az istállókkal és a betelepített létszámmal.' }];
+  const plan = feedPlan(T, rot, today), g = growth(T, rot), dash = dashboard(T, today, hourNow);
+  if (plan.next_phase) { const n = diffDays(plan.next_phase_date, today);
+    if (n <= 5) out.push({ level: 'warn', title: `Fázisváltás ${n} nap múlva: ${plan.next_phase.name}`, text: `${hd(plan.next_phase_date)} napjától ${plan.next_phase.name} takarmány kell. A fázis teljes igénye kb. ${fmt(plan.per_phase.find(p => p.id === plan.next_phase.id)?.remaining_t || 0, 1)} t. Rendeld meg úgy, hogy a régi takarmány addigra fogyjon el a silóból.` }); }
+  if (plan.model_runout_date) { const n = diffDays(plan.model_runout_date, today);
+    if (n <= st.feed_lead_days + 3) out.push({ level: n <= st.feed_lead_days ? 'red' : 'warn', title: `Tápkészlet ${n} napra elég`, text: `A silókban ${fmt(plan.stock_t, 1)} t van, a várható napi igény ${fmt(plan.model_daily_t, 2)} t. Rendelj legkésőbb ${hd(addDays(plan.model_runout_date, -st.feed_lead_days))} napig.` });
+  } else if (plan.stock_t > 0) out.push({ level: 'ok', title: 'A tápkészlet kitart az előnevelés végéig', text: `${fmt(plan.stock_t, 1)} t van, a hátralévő igény kb. ${fmt(plan.remaining_total_t, 1)} t.` });
+  for (const sex of ['M', 'F']) { const last = g.measured.filter(m => m.sex === sex).slice(-1)[0]; if (!last || last.dev_pct == null) continue; const nm = sex === 'M' ? 'bakok' : 'tojók';
+    if (last.dev_pct <= -st.growth_dev_pct) out.push({ level: 'warn', title: `A ${nm} ${fmt(-last.dev_pct)}%-kal elmaradnak a célsúlytól`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g)} g, cél ${fmt(last.target_kg * 1000)} g. Nézd meg a takarmány- és vízfelvételt, az etetők magasságát, a hőmérsékletet és a telepítési sűrűséget.` });
+    else if (last.dev_pct >= st.growth_dev_pct) out.push({ level: 'ok', title: `A ${nm} ${fmt(last.dev_pct)}%-kal a célsúly fölött`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g)} g, cél ${fmt(last.target_kg * 1000)} g.` }); }
+  const lastW = g.measured.slice(-1)[0];
+  if (dash.rotation.day >= 7 && (!lastW || diffDays(today, lastW.date) >= 7)) out.push({ level: 'info', title: 'Ideje súlyt mérni', text: 'Az utolsó mérés óta legalább egy hét telt el. Mérj istállónként legalább 50 bakot és 50 tojót.' });
+  for (const a of dash.alerts) {
+    if (a.kind === 'mortality') out.push({ level: 'red', title: a.title, text: a.text + ' Boncoltass, nézd meg a vízfogyást és a hőmérsékletet az érintett istállóban.' });
+    if (a.kind === 'water' && /kevés/.test(a.title)) out.push({ level: 'warn', title: a.title, text: a.text + ' A vízfelvétel csökkenése gyakran 1–2 nappal megelőzi a betegséget: ellenőrizd az itatókat és a madarakat.' });
+  }
+  return out;
+}
+
+// ---------- írás a saját dokumentumba ----------
+let writing = Promise.resolve();
+function vInt(v, n, min = 0, max = 1e6) { const x = Number(v); if (!Number.isInteger(x) || x < min || x > max) throw bad(`${n}: ${min} és ${max} közötti egész szám kell.`); return x; }
+function vNum(v, n, min = 0, max = 1e9, nullable = true) { if ((v === null || v === undefined || v === '') && nullable) return null; const x = Number(v); if (!Number.isFinite(x) || x < min || x > max) throw bad(`${n}: ${min} és ${max} közötti szám kell.`); return x; }
+function vStr(v, n, max = 300, req = false) { const s = v == null ? '' : String(v).trim(); if (req && !s) throw bad(`${n} kötelező.`); if (s.length > max) throw bad(`${n}: legfeljebb ${max} karakter.`); return s; }
+function vDate(d) { if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d))) throw bad('Hibás dátum.'); return d; }
+const safeKey = s => String(s).replace(/[^A-Za-z0-9_\-]/g, '_');
+let seq = 0;
+async function put(ty, k, data) {
+  if (!S.myId) throw forbid('Jelentkezz be.');
+  const F = S.F, ts = Date.now() + (seq++ % 1000) / 1000;
+  const key = safeKey(ty + '_' + k) + '_' + Math.floor(ts) + '_' + (seq % 1000);
+  const rec = { ty, k: String(k), ts, ...data };
+  const isCfg = CONFIG_TYPES.includes(ty);
+  const id = (isCfg ? 'c' : 'w' + weekNo()) + '_' + S.myId;
+  const job = writing.then(async () => {
+    const mine = S.ev.get(id) || { author: S.myId, wk: isCfg ? CFG_WK : weekNo(), r: {} };
+    let body;
+    if (isCfg) {
+      // az állandó dokumentumban kulcsonként csak a legutolsó beállítás marad meg
+      const nextR = { ...(mine.r || {}), [key]: rec }, latest = new Map();
+      for (const [kk, r] of Object.entries(nextR)) { const g = r.ty + '|' + r.k; const p = latest.get(g); if (!p || nextR[p].ts < r.ts) latest.set(g, kk); }
+      for (const kk of Object.keys(nextR)) if (latest.get(nextR[kk].ty + '|' + nextR[kk].k) !== kk) delete nextR[kk];
+      body = { author: S.myId, wk: CFG_WK, r: nextR };
+      S.ev.set(id, body); notify();
+      await F.setDoc(F.doc(S.db, 'ev', id), body).catch(fail);
+    } else {
+      body = { author: S.myId, wk: mine.wk, r: { ...(mine.r || {}), [key]: rec } };
+      S.ev.set(id, body); notify();
+      await F.setDoc(F.doc(S.db, 'ev', id), { author: S.myId, wk: mine.wk, r: { [key]: rec } }, { merge: true }).catch(fail);
+    }
+  });
+  writing = job.catch(() => {});
+  return job;
+}
+function fail(e) {
+  console.error(e);
+  if (e && e.code === 'permission-denied') throw new ApiError(403, 'Ehhez nincs jogosultságod (vagy le vagy tiltva).');
+  if (e && e.code === 'resource-exhausted') throw new ApiError(507, 'Elérted a napi ingyenes keretet. Holnap újra megy.');
+  throw new ApiError(500, 'Nem sikerült menteni, próbáld újra.');
+}
+
+// ---------- értesítés a telefonra (ntfy app, ingyenes) ----------
+// Szerver nélkül működik: a böngésző közvetlenül küldi az ntfy.sh-nak, az időzítettet az ntfy tartja (legfeljebb 3 napra előre).
+function budapestMs(date, at) {
+  const guess = Date.parse(date + 'T' + (at || '08:00') + ':00Z');
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Budapest', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(guess)).map(x => [x.type, x.value]));
+  const shown = Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:00Z`);
+  return guess - (shown - guess);
+}
+function ntfy(topic, title, message, atMs, tags) {
+  if (!topic || S.noPush) return Promise.resolve();
+  const body = { topic, title: String(title).slice(0, 200), message: String(message || title).slice(0, 1000), tags: tags || ['turkey'], priority: atMs ? 5 : 4 };
+  if (atMs) body.delay = String(Math.floor(atMs / 1000));
+  // „no-cors”: nem kell a válasz, így a böngésző nem kér előzetes engedélyt az ntfy-tól
+  return fetch(NTFY, { method: 'POST', mode: 'no-cors', body: JSON.stringify(body) }).catch(e => console.warn('ntfy', e));
+}
+const topicOf = uid => (S.config && S.config.people && S.config.people[uid] && S.config.people[uid].topic) || null;
+const farmTopic = () => (S.config && S.config.farmTopic) || null;
+// a következő 3 nap időzített feladatait beütemezi, ha még senki nem tette meg
+let schedBusy = false;
+async function scheduleUpcoming() {
+  if (schedBusy || !S.ready || !roleOf(S.myId)) return; schedBusy = true;
+  try {
+    const T = tables(), now = Date.now(), done = new Set(resolve().cur('sched').map(x => x.k));
+    for (const t of T.tasks) {
+      if (!t.at || t.done || done.has(t.id)) continue;
+      const when = budapestMs(t.date, t.at);
+      if (when < now + 15e3 || when > now + 2.9 * DAY) continue;
+      if (!isMgr() && t.assignee_id && t.assignee_id !== S.myId) continue;
+      const topic = t.assignee_id ? topicOf(t.assignee_id) : farmTopic();
+      await ntfy(topic, '⏰ ' + t.at + ' · ' + t.title, (t.assignee_id ? nameOf(t.assignee_id) + ', ' : '') + 'itt az ideje: ' + t.title, when, ['alarm_clock']);
+      await put('sched', t.id, { at: when });
+    }
+  } catch (e) { console.warn(e); } finally { schedBusy = false; }
+}
+// sürgős riasztás a vezetőknek, naponta riasztásonként egyszer
+async function pushAlerts() {
+  if (!S.ready || !roleOf(S.myId)) return;
+  try {
+    const T = tables(), n = nowParts(), sent = new Set(resolve().cur('alertsent').map(x => x.k));
+    for (const a of dashboard(T, n.date, n.hour).alerts.filter(a => a.level === 'red')) {
+      const k = n.date + '|' + a.title; if (sent.has(k)) continue;
+      for (const [uid, p] of Object.entries(S.config.people || {})) if (p.active !== false && ['owner', 'manager'].includes(roleOf(uid))) await ntfy(p.topic, '⚠️ ' + a.title, a.text, null, ['warning']);
+      await put('alertsent', k, {});
+    }
+  } catch (e) { console.warn(e); }
+}
+
+// ---------- a felület „API”-ja ----------
+const me = () => ({ id: S.myId, name: nameOf(S.myId), role: roleOf(S.myId) });
+const isMgr = () => ['owner', 'manager'].includes(roleOf(S.myId));
+function users() {
+  const ppl = (S.config && S.config.people) || {};
+  return Object.entries(ppl).map(([id, p]) => ({ id, name: p.name || 'Ismeretlen', username: p.username || '', role: S.config.owner === id ? 'owner' : p.role, active: p.active !== false, topic: id === S.myId || S.isOwner ? p.topic : undefined }))
+    .sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name, 'hu'));
+}
+function canWrite(existing, date) {
+  const r = roleOf(S.myId); if (!r) throw forbid('Még nincs szerepköröd.');
+  if (r !== 'worker') return;
+  const today = nowParts().date;
+  if (date !== today && date !== addDays(today, -1)) throw forbid('Dolgozóként csak a mai és a tegnapi napot rögzítheted.');
+  if (existing && existing.user_id && existing.user_id !== S.myId) throw forbid('Ezt a bejegyzést más rögzítette, csak olvashatod.');
+}
+function needMgr() { if (!isMgr()) throw forbid('Ehhez nincs jogosultságod.'); }
+async function setConfig(next) {
+  if (!S.isOwner) throw forbid('Ezt csak a tulaj módosíthatja.');
+  S.config = next; notify();
+  try { await S.F.setDoc(S.F.doc(S.db, 'config', 'main'), next); } catch (e) { fail(e); }
+}
+
+async function api(path, opt = {}) {
+  const method = opt.method || 'GET', b = opt.body || {};
+  const [p, qs] = path.split('?'); const q = Object.fromEntries(new URLSearchParams(qs || ''));
+  const seg = p.split('/').filter(Boolean);
+  const T = tables(), n = nowParts();
+  const R = (m, re) => method === m && re.test(p);
+  if (R('GET', /^\/bootstrap$/)) { const rot = activeRot(T);
+    return { me: me(), today: n.date, users: users(), rotation: rot, stalls: rot ? T.stalls.filter(s => s.rotation_id === rot.id).sort((a, b) => a.name.localeCompare(b.name, 'hu')) : [],
+      silos: T.silos.filter(s => s.active), settings: T.settings, phases: T.phases }; }
+  if (R('GET', /^\/dashboard$/)) return cached('dash' + n.date + n.hour, () => dashboard(T, n.date, n.hour));
+  if (R('GET', /^\/recommendations$/)) return { items: cached('rec' + n.date + n.hour, () => recommendations(T, n.date, n.hour)), ai: null };
+  if (R('GET', /^\/analysis$/)) { const rot = activeRot(T); const series = allSeries(T); return { rotations: series, avg_cum: baseline(series, null).avgCum, growth: growth(T, rot), feed: feedPlan(T, rot, n.date), rotation: rot }; }
+  if (R('GET', /^\/entries$/)) {
+    const date = vDate(q.date || n.date), rot = activeRot(T);
+    if (!rot) return { date, stalls: [], farm: null, weighings: [], silos: [] };
+    const stalls = T.stalls.filter(s => s.rotation_id === rot.id).sort((a, b) => a.name.localeCompare(b.name, 'hu')).map(s => { const e = T.entries.find(x => x.stall_id === s.id && x.date === date);
+      return { ...s, dead_male: e ? e.dead_male : null, dead_female: e ? e.dead_female : null, water_meter: e ? e.water_meter : null, note: e ? e.note : '', user_id: e ? e.user_id : null, updated_at: e ? e.ts : null, user_name: e ? nameOf(e.user_id) : null }; });
+    const f = T.farm.find(x => x.rotation_id === rot.id && x.date === date);
+    const weighings = T.weighings.filter(w => w.date === date && stalls.some(s => s.id === w.stall_id)).map(w => ({ ...w, user_name: nameOf(w.user_id) }));
+    const silos = T.silos.filter(s => s.active).map(s => { const r = T.siloReadings.find(x => x.silo_id === s.id && x.date === date); return { id: s.id, name: s.name, capacity_t: s.capacity_t, level_t: r ? r.level_t : null, delivered_t: r ? r.delivered_t : null, user_id: r ? r.user_id : null, user_name: r ? nameOf(r.user_id) : null }; });
+    return { date, day: diffDays(date, rot.start_date), stalls, farm: f ? { ...f, user_name: nameOf(f.user_id), updated_at: f.ts } : null, weighings, silos };
+  }
+  if (method === 'PUT' && seg[0] === 'entries') {
+    const date = vDate(seg[2]), stall = T.stalls.find(s => s.id === decodeURIComponent(seg[1]));
+    if (!stall) throw new ApiError(404, 'Nincs ilyen istálló.');
+    const placed = Math.max(stall.placed_male + stall.placed_female, 1);
+    const v = { dm: vInt(b.dead_male ?? 0, 'Elhullás bak', 0, placed), df: vInt(b.dead_female ?? 0, 'Elhullás tojó', 0, placed), wm: vNum(b.water_meter, 'Vízóra', 0, 1e9), note: vStr(b.note, 'Megjegyzés', 500) };
+    canWrite(T.entries.find(x => x.stall_id === stall.id && x.date === date), date);
+    await put('entry', stall.id + '@' + date, { stall: stall.id, date, ...v }); return { ok: true };
+  }
+  if (method === 'PUT' && seg[0] === 'farm') {
+    const date = vDate(seg[1]), rot = activeRot(T); if (!rot) throw bad('Nincs aktív rotáció.');
+    const v = { gas: vNum(b.gas_meter, 'Gázóra', 0, 1e10), tank: vNum(b.gas_tank_pct, 'Gáztartály %', 0, 100), med: vStr(b.medication, 'Gyógyszer / vitamin', 200) };
+    canWrite(T.farm.find(x => x.rotation_id === rot.id && x.date === date), date);
+    await put('farm', rot.id + '@' + date, { rot: rot.id, date, ...v }); return { ok: true };
+  }
+  if (R('PUT', /^\/weighings$/)) {
+    const date = vDate(b.date); if (!['M', 'F'].includes(b.sex)) throw bad('Nem: M vagy F.');
+    const stall = T.stalls.find(s => s.id === b.stall_id); if (!stall) throw new ApiError(404, 'Nincs ilyen istálló.');
+    const v = { g: vNum(b.avg_g, 'Átlagsúly (g)', 1, 40000, false), n: vInt(b.sample_n ?? 0, 'Mért darab', 0, 100000) };
+    canWrite(T.weighings.find(w => w.stall_id === stall.id && w.date === date && w.sex === b.sex), date);
+    await put('weigh', stall.id + '@' + date + '@' + b.sex, { stall: stall.id, date, sex: b.sex, ...v }); return { ok: true };
+  }
+  if (method === 'PUT' && seg[0] === 'silos' && seg[2] === 'readings') {
+    const date = vDate(seg[3]), silo = T.silos.find(s => s.id === decodeURIComponent(seg[1])); if (!silo) throw new ApiError(404, 'Nincs ilyen siló.');
+    const v = { level: vNum(b.level_t, 'Készlet (t)', 0, silo.capacity_t * 1.2 + 1, false), del: vNum(b.delivered_t ?? 0, 'Beszállítva (t)', 0, 1000, false) };
+    canWrite(T.siloReadings.find(r => r.silo_id === silo.id && r.date === date), date);
+    await put('siloread', silo.id + '@' + date, { silo: silo.id, date, ...v }); return { ok: true };
+  }
+  if (R('GET', /^\/tasks$/)) { const date = vDate(q.date || n.date);
+    return T.tasks.filter(t => t.date === date).map(t => ({ ...t, assignee: t.assignee_id ? nameOf(t.assignee_id) : null, done_by_name: t.done_by ? nameOf(t.done_by) : null })).sort((a, b) => a.done - b.done || (a.at || '99') .localeCompare(b.at || '99') || (a.id < b.id ? -1 : 1)); }
+  if (R('GET', /^\/mytasks$/)) { const from = n.date, to = addDays(n.date, 14);
+    return T.tasks.filter(t => t.at && !t.done && t.date >= from && t.date <= to && (!t.assignee_id || t.assignee_id === S.myId)).sort((a, b) => (a.date + a.at).localeCompare(b.date + b.at)); }
+  if (R('POST', /^\/tasks$/)) { needMgr();
+    const title = vStr(b.title, 'Feladat', 200, true), date = vDate(b.date || n.date), rep = vInt(b.repeat_days ?? 1, 'Ismétlés', 1, 60);
+    const times = String(b.at || '').split(/[,; ]+/).filter(Boolean); for (const x of times) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(x)) throw bad('Időpont formája: ÓÓ:PP, pl. 02:30.');
+    if (times.length > 12) throw bad('Legfeljebb 12 időpont adható meg.');
+    const base = 't' + Date.now().toString(36);
+    for (let i = 0; i < rep; i++) for (const [j, at] of (times.length ? times : ['']).entries()) {
+      // éjféltől reggel 6-ig tartó időpont a kiírt nap utáni hajnalra esik (éjszakás műszak)
+      const night = at && at < '06:00' && b.night !== false;
+      await put('task', base + '-' + i + '-' + j, { title, date: addDays(date, i + (night ? 1 : 0)), at, assignee: b.assignee_id || null }); }
+    const topic = b.assignee_id ? topicOf(b.assignee_id) : farmTopic();
+    ntfy(topic, 'Új feladat: ' + title, `${b.assignee_id ? nameOf(b.assignee_id) + ', új' : 'Új'} feladatot írt ki ${nameOf(S.myId)}: ${title}${times.length ? ' (' + times.join(', ') + ')' : ''}, ${hd(date)}${rep > 1 ? ', ' + rep + ' napig' : ''}.`, null, ['clipboard']);
+    setTimeout(scheduleUpcoming, 500);
+    return { ok: true }; }
+  if (method === 'PATCH' && seg[0] === 'tasks') { const t = T.tasks.find(x => x.id === seg[1]); if (!t) throw new ApiError(404, 'Nincs ilyen feladat.');
+    if (roleOf(S.myId) === 'worker' && t.assignee_id && t.assignee_id !== S.myId) throw forbid('Ez nem a te feladatod.');
+    await put('done', t.id, { done: !!b.done, title: t.title }); return { ok: true }; }
+  if (method === 'DELETE' && seg[0] === 'tasks') { needMgr(); const t = T.tasks.find(x => x.id === seg[1]); if (!t) throw new ApiError(404, 'Nincs ilyen feladat.');
+    await put('task', t.id, { title: t.title, date: t.date, at: t.at, assignee: t.assignee_id, deleted: true }); return { ok: true }; }
+  if (R('GET', /^\/moods$/)) { const date = vDate(q.date || n.date);
+    return T.moods.filter(m => m.date === date && (isMgr() || m.user_id === S.myId)).map(m => ({ ...m, name: nameOf(m.user_id) })); }
+  if (R('PUT', /^\/mood$/)) { if (!roleOf(S.myId)) throw forbid('Még nincs szerepköröd.');
+    const mood = vInt(b.mood, 'Hangulat', 1, 5), note = vStr(b.note, 'Megjegyzés', 200);
+    await put('mood', S.myId + '@' + n.date, { date: n.date, mood, note }); return { ok: true }; }
+  if (R('GET', /^\/shifts$/)) { const from = vDate(q.from), to = vDate(q.to); return T.shifts.filter(s => s.date >= from && s.date <= to).map(s => ({ ...s, name: nameOf(s.user_id) })); }
+  if (R('PUT', /^\/shifts$/)) { needMgr(); const items = Array.isArray(b) ? b : [b];
+    for (const it of items) { const date = vDate(it.date); if (!['D', 'N', '', null, undefined].includes(it.kind)) throw bad('Műszak: D, N vagy üres.'); await put('shift', it.user_id + '@' + date, { uid: it.user_id, date, kind: it.kind || '' }); }
+    return { ok: true }; }
+  if (R('GET', /^\/audit$/)) { needMgr();
+    const L = resolve().log.slice().reverse().filter(x => !q.user_id || x.r.author === q.user_id).slice(0, Math.min(Number(q.limit) || 200, 500));
+    return L.map(x => auditRow(x)); }
+  if (R('GET', /^\/users$/)) { needMgr(); return users(); }
+  if (R('POST', /^\/users$/)) {
+    if (!S.isOwner) throw forbid('Profilt csak a tulaj hozhat létre.');
+    const name = vStr(b.name, 'Név', 80, true), username = vStr(b.username, 'Felhasználónév', 40, true).toLowerCase();
+    if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw bad('Felhasználónév: 3–40 karakter, kisbetű, szám, pont, kötőjel.');
+    if (String(b.password || '').length < 6) throw bad('A jelszó legalább 6 karakter legyen.');
+    if (!['manager', 'worker'].includes(b.role)) throw bad('Hibás szerepkör.');
+    if (Object.values(S.config.people || {}).some(p => p.username === username)) throw bad('Ez a felhasználónév már foglalt.');
+    const uid = await createAccount(username, String(b.password));
+    const cfg = JSON.parse(JSON.stringify(S.config));
+    cfg.people[uid] = { role: b.role, name, username, active: true, topic: newTopic() };
+    await setConfig(cfg); return { ok: true, id: uid }; }
+  if (method === 'PATCH' && seg[0] === 'users') {
+    if (!S.isOwner) throw forbid('Profilokat csak a tulaj kezelhet.');
+    const id = seg[1], cfg = JSON.parse(JSON.stringify(S.config)); const pp = cfg.people[id]; if (!pp) throw new ApiError(404, 'Nincs ilyen profil.');
+    if (b.role) { if (!['manager', 'worker'].includes(b.role)) throw bad('Hibás szerepkör.'); if (id === cfg.owner) throw bad('A tulaj szerepköre nem változtatható.'); pp.role = b.role; }
+    if (b.name != null) pp.name = vStr(b.name, 'Név', 80, true);
+    if (b.active != null) { if (id === cfg.owner) throw bad('A tulajt nem lehet letiltani.'); pp.active = !!b.active; }
+    await setConfig(cfg); return { ok: true }; }
+  if (R('PUT', /^\/history$/)) {
+    if (!S.isOwner) throw forbid('Ezt csak a tulaj teheti meg.');
+    if (!Array.isArray(b) || !b.length || b.length > 60) throw bad('A fájlban nincsenek rotációk.');
+    const rots = b.map(h => ({ name: vStr(h.name, 'Rotáció neve', 60, true), start: vDate(h.start), placed_male: vInt(h.placed_male, 'Bak', 0, 500000), placed_female: vInt(h.placed_female, 'Tojó', 0, 500000),
+      days: (Array.isArray(h.days) ? h.days : []).slice(0, 120).map(d => ({ date: vDate(d.date), dead_male: vInt(d.dead_male, 'Elhullás', 0, 100000), dead_female: vInt(d.dead_female, 'Elhullás', 0, 100000) })) }));
+    try { await S.F.setDoc(S.F.doc(S.db, 'config', 'history'), { rotations: rots }); } catch (e) { fail(e); }
+    S.history = rots; notify(); return { ok: true, count: rots.length }; }
+  if (R('POST', /^\/me\/password$/)) {
+    const F = S.F, u = S.auth.currentUser; if (!u) throw forbid('Jelentkezz be.');
+    if (String(b.new_password || '').length < 6) throw bad('Az új jelszó legalább 6 karakter legyen.');
+    try { await F.reauthenticateWithCredential(u, F.EmailAuthProvider.credential(u.email, String(b.old_password || ''))); }
+    catch { throw bad('A régi jelszó nem stimmel.'); }
+    await F.updatePassword(u, String(b.new_password)); return { ok: true }; }
+  if (R('GET', /^\/rotations$/)) return T.rotations.slice().reverse().map(r => ({ ...r, stalls: T.stalls.filter(s => s.rotation_id === r.id).length }));
+  if (R('POST', /^\/rotations$/)) { needMgr();
+    const name = vStr(b.name, 'Név', 60, true), start = vDate(b.start_date);
+    if (!Array.isArray(b.stalls) || !b.stalls.length || b.stalls.length > 12) throw bad('Adj meg 1–12 istállót.');
+    const stalls = b.stalls.map((s, i) => ({ name: vStr(s.name || `${i + 1}. istálló`, 'Istálló neve', 40, true), placed_male: vInt(s.placed_male, 'Betelepített bak', 0, 200000), placed_female: vInt(s.placed_female, 'Betelepített tojó', 0, 200000) }));
+    const prev = activeRot(T); const id = 'r' + Date.now().toString(36);
+    if (prev && !prev.historical) await archive(T, prev);
+    await put('rot', id, { name, start_date: start, stalls }); await put('activerot', 'x', { rot: id }); return { id }; }
+  if (method === 'PATCH' && seg[0] === 'rotations') { needMgr(); const r = T.rotations.find(x => x.id === seg[1]); if (!r || r.historical) throw new ApiError(404, 'Nincs ilyen rotáció.');
+    await put('activerot', 'x', { rot: b.active ? r.id : 'none' }); return { ok: true }; }
+  if (R('POST', /^\/silos$/)) { needMgr(); await put('silodef', 's' + Date.now().toString(36), { name: vStr(b.name, 'Siló neve', 40, true), cap: vNum(b.capacity_t, 'Kapacitás (t)', 1, 200, false) }); return { ok: true }; }
+  if (method === 'PATCH' && seg[0] === 'silos') { needMgr(); const s = T.silos.find(x => x.id === seg[1]); if (!s) throw new ApiError(404, 'Nincs ilyen siló.');
+    await put('silodef', s.id, { name: b.name != null ? vStr(b.name, 'Siló neve', 40, true) : s.name, cap: b.capacity_t != null ? vNum(b.capacity_t, 'Kapacitás', 1, 200, false) : s.capacity_t, active: b.active != null ? !!b.active : s.active }); return { ok: true }; }
+  if (R('PUT', /^\/settings$/)) { needMgr(); const values = {};
+    for (const k of Object.keys(DEFAULT_SETTINGS)) if (b[k] != null) values[k] = vNum(b[k], k, 0, 1000, false);
+    await put('settings', 'x', { values: { ...T.settings, ...values } }); return { ok: true }; }
+  if (R('PUT', /^\/phases$/)) { needMgr(); if (!Array.isArray(b) || !b.length || b.length > 10) throw bad('1–10 fázis adható meg.');
+    const list = b.map(x => ({ name: vStr(x.name, 'Fázis neve', 40, true), from_day: vInt(x.from_day, 'Kezdőnap', 1, 200), to_day: vInt(x.to_day, 'Utolsó nap', 1, 200) }));
+    for (const x of list) if (x.to_day < x.from_day) throw bad(`${x.name}: az utolsó nap nem lehet a kezdőnap előtt.`);
+    await put('phases', 'x', { list }); return { ok: true }; }
+  if (R('GET', /^\/growth-standard$/)) return T.growth;
+  if (R('PUT', /^\/growth-standard$/)) { needMgr(); if (!Array.isArray(b) || b.length > 60) throw bad('Hibás célgörbe.');
+    const rows = b.map(r => ({ week: vInt(r.week, 'Hét', 1, 30), sex: r.sex === 'F' ? 'F' : 'M', weight_kg: vNum(r.weight_kg, 'Súly', 0.01, 40, false), feed_week_kg: vNum(r.feed_week_kg, 'Takarmány', 0, 20, false) }));
+    await put('growth', 'x', { rows }); return { ok: true }; }
+  throw new ApiError(404, 'Nincs ilyen művelet.');
+}
+// lezárt rotáció tömörítése, hogy a napi bejegyzések kitakarítása után is megmaradjon az összehasonlításhoz
+async function archive(T, rot) {
+  const s = rotationSeries(T, rot); const stalls = T.stalls.filter(x => x.rotation_id === rot.id);
+  const ids = new Set(stalls.map(x => x.id)); const days = [];
+  for (const e of T.entries) if (ids.has(e.stall_id)) { const d = diffDays(e.date, rot.start_date); if (d >= 1) { const v = days[d - 1] || (days[d - 1] = [0, 0]); v[0] += e.dead_male; v[1] += e.dead_female; } }
+  for (let i = 0; i < days.length; i++) days[i] = days[i] || [0, 0];
+  await put('arch', rot.id, { data: { name: rot.name, start: rot.start_date, placed_male: s.placed_male, placed_female: s.placed_female, days } });
+}
+const TYN = { entry: 'napi rögzítés', farm: 'telep napi adat', siloread: 'silókészlet', weigh: 'súlymérés', task: 'feladat', done: 'feladat', shift: 'beosztás', mood: 'napi hangulat', rot: 'rotáció', activerot: 'aktív rotáció', silodef: 'siló', settings: 'beállítás', phases: 'takarmányfázisok', growth: 'célgörbe', arch: 'rotáció archiválva' };
+function auditRow(x) {
+  const r = x.r, d = {};
+  const stallName = id => (tables().stalls.find(s => s.id === id) || {}).name || id;
+  if (r.ty === 'entry') Object.assign(d, { istálló: stallName(r.stall), nap: r.date, bak: r.dm, tojó: r.df, vízóra: r.wm, ...(r.note ? { megj: r.note } : {}) });
+  else if (r.ty === 'farm') Object.assign(d, { nap: r.date, gázóra: r.gas, tartály: r.tank, gyógyszer: r.med });
+  else if (r.ty === 'siloread') Object.assign(d, { siló: (tables().silos.find(s => s.id === r.silo) || {}).name, nap: r.date, készlet: r.level, beszállítva: r.del });
+  else if (r.ty === 'weigh') Object.assign(d, { istálló: stallName(r.stall), nap: r.date, nem: r.sex === 'M' ? 'bak' : 'tojó', g: r.g });
+  else if (r.ty === 'task' || r.ty === 'done') Object.assign(d, { feladat: r.title, ...(r.date ? { nap: r.date } : {}), ...(r.at ? { időpont: r.at } : {}) });
+  else if (r.ty === 'shift') Object.assign(d, { kinek: nameOf(r.uid), nap: r.date, műszak: r.kind === 'D' ? 'nappal' : r.kind === 'N' ? 'éjszaka' : 'szabad' });
+  else if (r.ty === 'mood') Object.assign(d, { nap: r.date, hangulat: ['', 'rosszul', 'fáradtan', 'átlagosan', 'jól', 'remekül'][r.mood] || r.mood, ...(r.note ? { megj: r.note } : {}) });
+  else if (r.ty === 'rot') Object.assign(d, { név: r.name, istállók: (r.stalls || []).length });
+  if (x.prev && ['entry', 'farm', 'siloread', 'weigh'].includes(r.ty)) d.előző = x.prev.ty === 'entry' ? `${x.prev.dm} bak, ${x.prev.df} tojó (${nameOf(x.prev.author)})` : `(${nameOf(x.prev.author)})`;
+  if (!x.ok) d.ÉRVÉNYTELEN = x.why;
+  const action = r.ty === 'done' ? (r.done ? 'kipipálta' : 'visszavonta') : r.deleted ? 'törölte' : x.prev ? 'javította' : 'rögzítette';
+  return { id: r._key, ts: new Date(r.ts).toISOString().replace('T', ' ').slice(0, 19), user_id: r.author, name: nameOf(r.author), action, entity: TYN[r.ty] || r.ty, detail: JSON.stringify(d) };
+}
+
+// ---------- indulás ----------
+const newTopic = () => 'eszesfarm-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), x => 'abcdefghijkmnpqrstuvwxyz23456789'[x % 32]).join('');
+const emailOf = u => String(u).trim().toLowerCase() + EMAIL_DOMAIN;
+// új dolgozói fiók létrehozása egy második Firebase példánnyal, hogy a tulaj bejelentkezve maradjon
+async function createAccount(username, password) {
+  const F = S.F; const app2 = F.initializeApp(S.fbOptions, 'uj-profil-' + Date.now());
+  try {
+    const a2 = F.initializeAuth(app2, { persistence: F.inMemoryPersistence }); if (S.emu) F.connectAuthEmulator(a2, S.emu.auth, { disableWarnings: true });
+    const c = await F.createUserWithEmailAndPassword(a2, emailOf(username), password); const uid = c.user.uid; await F.signOut(a2); return uid;
+  } catch (e) { if (e && e.code === 'auth/email-already-in-use') throw bad('Ez a felhasználónév már foglalt.'); if (e && e.code === 'auth/weak-password') throw bad('Túl gyenge jelszó.'); throw new ApiError(500, 'Nem sikerült a profilt létrehozni: ' + (e.code || e.message)); }
+  finally { F.deleteApp(app2).catch(() => {}); }
+}
+// F: a Firebase függvények, app: a Firebase alkalmazás, options: a firebaseConfig
+function setup(F, app, options, emu) {
+  S.F = F; S.fbOptions = options; S.emu = emu || null;
+  S.auth = F.initializeAuth(app, { persistence: [F.indexedDBLocalPersistence, F.browserLocalPersistence] });
+  let cache; try { cache = F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }); } catch { cache = F.memoryLocalCache(); }
+  S.db = F.initializeFirestore(app, emu ? {} : { localCache: cache });
+  if (emu) { F.connectAuthEmulator(S.auth, emu.auth, { disableWarnings: true }); F.connectFirestoreEmulator(S.db, emu.host, emu.fs); }
+}
+const authState = () => new Promise(res => { const off = S.F.onAuthStateChanged(S.auth, u => { off(); res(u); }); });
+async function login(username, password) {
+  try { await S.F.signInWithEmailAndPassword(S.auth, emailOf(username), password); }
+  catch (e) { throw new ApiError(401, ['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email'].includes(e.code) ? 'Hibás felhasználónév vagy jelszó.' : e.code === 'auth/too-many-requests' ? 'Túl sok próbálkozás, várj pár percet.' : 'Nem sikerült belépni: ' + (e.code || e.message)); }
+}
+async function logout() { await S.F.signOut(S.auth); location.reload(); }
+// első indítás: a tulaj létrehozza a telepet (ha még nincs config/main)
+async function createFarm({ name, username, password }) {
+  name = vStr(name, 'Név', 80, true); username = vStr(username, 'Felhasználónév', 40, true).toLowerCase();
+  if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw bad('Felhasználónév: 3–40 karakter, kisbetű, szám, pont, kötőjel.');
+  if (String(password || '').length < 6) throw bad('A jelszó legalább 6 karakter legyen.');
+  const F = S.F;
+  try { await F.createUserWithEmailAndPassword(S.auth, emailOf(username), password); }
+  catch (e) { if (e.code === 'auth/email-already-in-use') { await login(username, password); } else throw new ApiError(500, 'Nem sikerült: ' + (e.code || e.message)); }
+  const uid = S.auth.currentUser.uid;
+  const ex = await F.getDoc(F.doc(S.db, 'config', 'main')).catch(() => null);
+  if (ex && ex.exists()) throw forbid('A telep már létezik. Jelentkezz be a kapott felhasználóneveddel.');
+  await F.setDoc(F.doc(S.db, 'config', 'main'), { owner: uid, farmTopic: newTopic(), people: { [uid]: { role: 'owner', name, username, active: true, topic: newTopic() } } });
+}
+async function init(onChange) {
+  S.listeners.add(onChange);
+  const F = S.F, u = S.auth.currentUser; S.myId = u.uid;
+  const got = { main: false, ev: false };
+  const ready = () => { if (got.main && got.ev && !S.ready) { S.ready = true; clearTimeout(timer); setTimeout(() => { scheduleUpcoming(); pushAlerts(); }, 3000); } notify(); };
+  const timer = setTimeout(() => { if (!S.ready) { S.err = 'Az adatok még nem érhetők el. Ellenőrizd a netkapcsolatot.'; notify(); } }, 15000);
+  const dbErr = e => { S.err = e && e.code === 'permission-denied' ? 'A profilod nincs engedélyezve. Szólj a tulajnak.' : 'Adatbázis hiba: ' + (e && e.code); notify(); };
+  F.onSnapshot(F.doc(S.db, 'config', 'main'), s => { S.config = s.exists() ? s.data() : null; S.isOwner = !!S.config && S.config.owner === S.myId; got.main = true; ready(); }, dbErr);
+  F.getDoc(F.doc(S.db, 'config', 'history')).then(s => { S.history = s.exists() ? (s.data().rotations || []) : []; notify(); }).catch(() => {});
+  F.onSnapshot(F.query(F.collection(S.db, 'ev'), F.where('wk', '>=', weekNo() - KEEP_WEEKS)), snap => {
+    for (const ch of snap.docChanges()) { if (ch.type === 'removed') S.ev.delete(ch.doc.id); else S.ev.set(ch.doc.id, ch.doc.data()); }
+    got.ev = true; ready();
+  }, dbErr);
+  // óránként újra: ütemezés és riasztások, ha az app nyitva marad
+  setInterval(() => { scheduleUpcoming(); pushAlerts(); }, 36e5);
+  return S;
+}
+return { setup, authState, login, logout, createFarm, init, api, S, me, isMgr, nowParts, addDays, ApiError, ntfy, NTFY };
+})();

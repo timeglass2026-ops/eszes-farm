@@ -1,0 +1,20 @@
+{
+  "name": "eszes-farm",
+  "version": "1.0.0",
+  "description": "Eszes Farm telepnapló (PWA + Firebase)",
+  "main": "index.js",
+  "scripts": {
+    "vendor": "esbuild vendor-entry.js --bundle --format=esm --minify --outfile=docs/vendor/firebase.js --legal-comments=none",
+    "emu": "firebase emulators:start --only auth,firestore --project demo-eszes",
+    "e2e": "node test/e2e.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "firebase": "^13.4.0",
+    "firebase-tools": "^15.38.1"
+  },
+  "private": true
+}

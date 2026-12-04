@@ -1,0 +1,33 @@
+rules_version = '2';
+// Eszes Farm – jogosultsági szabályok.
+// Mindenki csak a saját bejegyzés-dokumentumaiba ír (ev/<…>_<saját azonosító>), így más beírását nem írhatja felül.
+// A szerepköröket és a profilokat a tulaj kezeli a config/main dokumentumban.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function mainPath() { return /databases/$(database)/documents/config/main; }
+    function cfg() { return get(mainPath()).data; }
+    function signedIn() { return request.auth != null; }
+    function isOwner() { return signedIn() && exists(mainPath()) && cfg().owner == request.auth.uid; }
+    function member() {
+      return signedIn() && exists(mainPath()) && (cfg().owner == request.auth.uid ||
+        (request.auth.uid in cfg().people && cfg().people[request.auth.uid].active == true));
+    }
+    match /config/main {
+      // amíg nincs tulaj, bárki bejelentkezett megnézheti, hogy létezik-e (az első indítás képernyőhöz)
+      allow get: if signedIn() && (resource == null || member());
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update: if isOwner() && request.resource.data.owner == resource.data.owner;
+      allow delete: if false;
+    }
+    match /config/history {
+      allow get: if member();
+      allow write: if isOwner();
+    }
+    match /ev/{docId} {
+      allow read: if member();
+      allow create: if member() && request.resource.data.author == request.auth.uid && docId.matches('.*_' + request.auth.uid);
+      allow update: if member() && resource.data.author == request.auth.uid && request.resource.data.author == request.auth.uid;
+      allow delete: if false;
+    }
+  }
+}
