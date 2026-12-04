@@ -25,7 +25,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
 
   // 2. profilok
   await erik.goto(U + '#beall'); await erik.waitForSelector('#nu');
-  for (const [n, u, r] of [['Kovács Péter', 'peter', 'worker'], ['Nagy Zsolt', 'zsolt', 'manager'], ['Tóth Anna', 'anna', 'worker']]) {
+  for (const [n, u, r] of [['Kovács Péter', 'peter' + PORT, 'worker'], ['Nagy Zsolt', 'zsolt' + PORT, 'manager'], ['Tóth Anna', 'anna' + PORT, 'worker']]) {
     await erik.fill('#nu [name=name]', n); await erik.fill('#nu [name=username]', u); await erik.fill('#nu [name=password]', 'jelszo1'); await erik.selectOption('#nu [name=role]', r);
     await erik.click('#nu button'); const t = await toast(erik); if (!/létrehozva/.test(t)) probs.push('profil ' + u + ': ' + t); await erik.waitForSelector('#nu');
   }
@@ -41,7 +41,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
   if (process.env.HIST) { await erik.waitForSelector('#hf'); await erik.setInputFiles('#hf', process.env.HIST); const t = await toast(erik); if (!/8 rotáció/.test(t)) probs.push('előzmények: ' + t); }
 
   // 4. Péter belép és rögzít
-  const peter = await page('peter'); await login(peter, 'peter', 'jelszo1');
+  const peter = await page('peter'); await login(peter, 'peter' + PORT, 'jelszo1');
   await peter.goto(U + '#rog'); await peter.waitForSelector('form[data-stall]', { timeout: 10000 });
   const f = (await peter.$$('form[data-stall]'))[0];
   await (await f.$('[name=dead_male]')).fill('9'); await (await f.$('[name=dead_female]')).fill('6'); await (await f.$('[name=water_meter]')).fill('31000');
@@ -83,7 +83,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
   // 9. Anna letiltása után nem lát adatot
   await erik.goto(U + '#beall'); await erik.waitForSelector('tr:has-text("Tóth Anna") [data-act]');
   await erik.click('tr:has-text("Tóth Anna") [data-act]'); await toast(erik);
-  const anna = await page('anna'); await anna.goto(U); await anna.waitForSelector('#lf'); await anna.fill('#lu', 'anna'); await anna.fill('#lp', 'jelszo1'); await anna.click('#lf button');
+  const anna = await page('anna'); await anna.goto(U); await anna.waitForSelector('#lf'); await anna.fill('#lu', 'anna' + PORT); await anna.fill('#lp', 'jelszo1'); await anna.click('#lf button');
   await anna.waitForSelector('.login .card', { timeout: 15000 }); const at = await anna.textContent('#app');
   if (!/letiltva|nincs engedélyezve/.test(at)) probs.push('letiltott Anna: ' + at.slice(0, 160));
 
@@ -91,7 +91,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
   const stranger = await anna.evaluate(async () => {
     const F = await import('./vendor/firebase.js'); const pid = window.EF.S.fbOptions.projectId;
     const a2 = F.initializeApp({ apiKey: 'demo-key', projectId: pid }, 'idegen'); const au = F.initializeAuth(a2, { persistence: F.inMemoryPersistence }); F.connectAuthEmulator(au, 'http://127.0.0.1:9099', { disableWarnings: true });
-    await F.createUserWithEmailAndPassword(au, 'idegen@x.hu', 'abcdef'); const db = F.initializeFirestore(a2, {}); F.connectFirestoreEmulator(db, '127.0.0.1', 8080);
+    await F.createUserWithEmailAndPassword(au, 'idegen' + Date.now() + '@x.hu', 'abcdef'); const db = F.initializeFirestore(a2, {}); F.connectFirestoreEmulator(db, '127.0.0.1', 8080);
     const r = []; for (const p of [['config', 'main'], ['config', 'history']]) { try { await F.getDoc(F.doc(db, ...p)); r.push(p.join('/') + ' OLVASHATÓ'); } catch { r.push(p.join('/') + ' tiltva'); } }
     return r;
   });
