@@ -268,7 +268,7 @@ function dashboard(T, today, hourNow) {
   alerts.sort((a, b) => (a.level === 'red' ? 0 : 1) - (b.level === 'red' ? 0 : 1));
   const ai = day >= 1 ? base.avgCum[Math.min(day, base.avgCum.length) - 1] : null;
   return { rotation: { id: rot.id, name: rot.name, start_date: rot.start_date, day, placed: cur.placed, stalls: stalls.length }, today, alerts, silos, gas, stalls: stallOut, farm,
-    kpi: { dead_today: stallOut.reduce((a, s) => a + (s.dead_today || 0), 0), cum_pct: cur.pct, avg_cum_pct: ai ?? null,
+    kpi: { dead_today: stallOut.reduce((a, s) => a + (s.dead_today || 0), 0), cum_pct: cur.pct, avg_cum_pct: ai ?? null, best: (() => { const done = series.filter(s => !s.active && !s.incomplete && s.days >= 30 && s.placed); if (!done.length || day < 1) return null; const b = done.reduce((p, c) => p.pct < c.pct ? p : c); return { name: b.name, cum_pct: b.cum[Math.min(day, b.cum.length) - 1], final_pct: b.pct }; })(),
       expected_today: stallOut.reduce((a, s) => a + (s.expected_today || 0), 0) || null, gas_today: gasToday, gas_avg: gasAvg,
       water_today: stallOut.some(s => s.water_today != null) ? stallOut.reduce((a, s) => a + (s.water_today || 0), 0) : null } };
 }
@@ -313,6 +313,9 @@ function recommendations(T, today, hourNow) {
   const rot = activeRot(T), st = T.settings, out = [];
   if (!rot) return [{ level: 'info', title: 'Nincs aktív rotáció', text: 'A Beállításokban indíts új rotációt az istállókkal és a betelepített létszámmal.' }];
   const plan = feedPlan(T, rot, today), g = growth(T, rot), dash = dashboard(T, today, hourNow);
+  { const k = dash.kpi, b = k && k.best; if (b && b.cum_pct != null && dash.rotation.day >= 3) { const diff = k.cum_pct - b.cum_pct;
+    if (diff > 0.15) out.push({ level: diff > 0.5 ? 'red' : 'warn', title: `Elmaradás a legjobb rotációtól: +${fmt(diff, 2)} százalékpont`, text: `Most ${fmt(k.cum_pct, 2)}% a göngyölt elhullás, a ${b.name} rotációban ezen a napon ${fmt(b.cum_pct, 2)}% volt (a végén ${fmt(b.final_pct, 2)}%). Nézd át a hőmérsékletet, a szellőzést, az itatókat és az alomminőséget.` });
+    else out.push({ level: 'ok', title: 'Tartjátok a legjobb rotáció ütemét', text: `Most ${fmt(k.cum_pct, 2)}%, a ${b.name} rotációban ezen a napon ${fmt(b.cum_pct, 2)}% volt.` }); } }
   if (plan.next_phase) { const n = diffDays(plan.next_phase_date, today);
     if (n <= 5) out.push({ level: 'warn', title: `Fázisváltás ${n} nap múlva: ${plan.next_phase.name}`, text: `${hd(plan.next_phase_date)} napjától ${plan.next_phase.name} takarmány kell. A fázis teljes igénye kb. ${fmt(plan.per_phase.find(p => p.id === plan.next_phase.id)?.remaining_t || 0, 1)} t. Rendeld meg úgy, hogy a régi takarmány addigra fogyjon el a silóból.` }); }
   if (plan.model_runout_date) { const n = diffDays(plan.model_runout_date, today);

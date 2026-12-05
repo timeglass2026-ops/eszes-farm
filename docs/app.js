@@ -100,7 +100,7 @@ async function vMa() {
   ${recs.length ? `<h3>Javaslatok</h3>${recs.map(box).join('')}` : ''}
   <div class="kpis">
     <div class="kpi"><div class="l">Mai elhullás</div><div class="v">${num(k.dead_today)} db</div><div class="d ${devCls(k.dead_today, k.expected_today)}">várható ${num(k.expected_today)} db</div></div>
-    <div class="kpi"><div class="l">Göngyölt elhullás</div><div class="v">${num(k.cum_pct, 2)}%</div><div class="d ${devCls(k.cum_pct, k.avg_cum_pct)}">átlag ${num(k.avg_cum_pct, 2)}% ezen a napon</div></div>
+    <div class="kpi"><div class="l">Göngyölt elhullás</div><div class="v">${num(k.cum_pct, 2)}%</div><div class="d ${devCls(k.cum_pct, k.best ? k.best.cum_pct : k.avg_cum_pct)}">${k.best ? `cél (legjobb, ${esc(k.best.name)}): ${num(k.best.cum_pct, 2)}%<br>` : ''}átlag ${num(k.avg_cum_pct, 2)}% ezen a napon</div></div>
     <div class="kpi"><div class="l">Víz ma</div><div class="v">${k.water_today == null ? '–' : num(k.water_today) + ' l'}</div><div class="d">${k.water_today == null ? 'vízóra kell 2 napról' : num(k.water_today / d.rotation.placed * 1000) + ' ml/madár'}</div></div>
     <div class="kpi"><div class="l">Gáz ma</div><div class="v">${k.gas_today == null ? '–' : num(k.gas_today) + ' m³'}</div><div class="d ${devCls(k.gas_today, k.gas_avg)}">${k.gas_avg == null ? 'gázóra kell 2 napról' : 'átlag ' + num(k.gas_avg) + ' m³'}</div></div>
   </div>
