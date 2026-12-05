@@ -196,12 +196,23 @@ async function vRog() {
   <div class="row" style="margin-top:14px"><label class="f grow">Nap<input type="date" id="dt" value="${date}" max="${today}"></label>
   <div class="muted" style="align-self:flex-end;padding-bottom:10px">${d.day != null ? d.day + '. életnap' : ''}</div></div>
   ${d.stalls.length ? '' : '<div class="empty">Nincs aktív rotáció.</div>'}
-  ${d.stalls.map(s => { const c = can(s.user_id); return `<form class="box" data-stall="${s.id}"><h4>${esc(s.name)}${by(s.user_name, s.updated_at)}</h4><div class="fields">
+  ${d.stalls.map(s => { const c = can(s.user_id);
+    if (s.alive <= 0 && s.dead_male == null) return `<div class="box"><h4>${esc(s.name)}<small>üres</small></h4><p class="muted" style="margin:0">Még nincs benne madár. Az áthordás után itt lehet rögzíteni.</p></div>`;
+    return `<form class="box" data-stall="${s.id}"><h4>${esc(s.name)} <span class="muted" style="font-weight:400">· ${num(s.alive)} madár</span>${by(s.user_name, s.updated_at)}</h4><div class="fields">
     <label class="f">Elhullás, bak<input name="dead_male" type="number" inputmode="numeric" min="0" value="${s.dead_male ?? ''}" ${dis(c)}></label>
     <label class="f">Elhullás, tojó<input name="dead_female" type="number" inputmode="numeric" min="0" value="${s.dead_female ?? ''}" ${dis(c)}></label>
     <label class="f">Vízóra állás (l)<input name="water_meter" type="number" inputmode="decimal" min="0" step="any" value="${s.water_meter ?? ''}" ${dis(c)}></label>
     <label class="f">Megjegyzés<input name="note" maxlength="500" value="${esc(s.note || '')}" ${dis(c)}></label></div>
     ${c ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(c)}</form>`; }).join('')}
+  ${!worker && d.stalls.length > 1 ? `<details class="box" ${d.moves.length ? '' : 'open'}><summary><b>Áthordás istállók között</b></summary>
+    ${d.moves.map(m => `<div class="row log"><div class="grow">${huDate(m.date)}: <b>${esc(m.from_name)} → ${esc(m.to_name)}</b> <span class="muted">${num(m.m)} bak, ${num(m.f)} tojó · ${esc(m.user_name)}</span></div><button type="button" class="btn sec small" data-mvdel="${m.id}">Törlés</button></div>`).join('')}
+    <form id="mv" style="margin-top:8px"><div class="fields">
+    <label class="f">Honnan<select name="from">${d.stalls.map(s => `<option value="${s.id}">${esc(s.name)} (${num(s.alive)})</option>`).join('')}</select></label>
+    <label class="f">Hová<select name="to">${d.stalls.map((s, i) => `<option value="${s.id}" ${i === 1 ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+    <label class="f">Bak (db)<input name="m" type="number" inputmode="numeric" min="0"></label>
+    <label class="f">Tojó (db)<input name="f" type="number" inputmode="numeric" min="0"></label></div>
+    <p class="muted" style="margin:6px 0 0">A nap a fenti dátum (${huDate(date)}). Ezután a riasztások az istállók új létszámával számolnak.</p>
+    <button class="btn small" style="margin-top:10px">Áthordás mentése</button></form></details>` : ''}
   ${d.stalls.length ? `<form class="box" id="farm"><h4>Telep szint${by(d.farm?.user_name, d.farm?.updated_at)}</h4><div class="fields">
     <label class="f">Gázóra állás (m³)<input name="gas_meter" type="number" inputmode="decimal" step="any" min="0" value="${d.farm?.gas_meter ?? ''}" ${dis(can(d.farm?.user_id))}></label>
     <label class="f">Gáztartály (%)<input name="gas_tank_pct" type="number" inputmode="decimal" step="any" min="0" max="100" value="${d.farm?.gas_tank_pct ?? ''}" ${dis(can(d.farm?.user_id))}></label>
@@ -224,6 +235,8 @@ async function vRog() {
   };
   document.querySelectorAll('form[data-stall]').forEach(f => f.onsubmit = e => { e.preventDefault();
     send(f, `/entries/${f.dataset.stall}/${date}`, 'PUT', { dead_male: val(f, 'dead_male') || 0, dead_female: val(f, 'dead_female') || 0, water_meter: val(f, 'water_meter'), note: val(f, 'note') }); });
+  const mv = $('#mv'); if (mv) mv.onsubmit = e => { e.preventDefault(); send(mv, '/moves', 'POST', { date, from: val(mv, 'from'), to: val(mv, 'to'), m: val(mv, 'm') || 0, f: val(mv, 'f') || 0 }); };
+  document.querySelectorAll('[data-mvdel]').forEach(b => b.onclick = async () => { try { await api('/moves/' + b.dataset.mvdel, { method: 'DELETE' }); toast('Áthordás törölve'); route(); } catch (e) { toast(e.message, true); } });
   const ff = $('#farm'); if (ff) ff.onsubmit = e => { e.preventDefault(); send(ff, `/farm/${date}`, 'PUT', { gas_meter: val(ff, 'gas_meter'), gas_tank_pct: val(ff, 'gas_tank_pct'), medication: val(ff, 'medication') }); };
   document.querySelectorAll('form[data-silo]').forEach(f => f.onsubmit = e => { e.preventDefault(); send(f, `/silos/${f.dataset.silo}/readings/${date}`, 'PUT', { level_t: val(f, 'level_t'), delivered_t: val(f, 'delivered_t') || 0 }); });
   document.querySelectorAll('form[data-weigh]').forEach(f => f.onsubmit = e => { e.preventDefault(); send(f, '/weighings', 'PUT', { stall_id: f.dataset.weigh, sex: f.dataset.sex, date, avg_g: val(f, 'avg_g'), sample_n: val(f, 'sample_n') || 0 }); });
@@ -336,6 +349,11 @@ async function vEle() {
     <div class="scroll" style="margin-top:12px"><table><thead><tr><th>Betelepítés</th><th class="n hs">Madár</th><th class="n">Nap</th><th class="n hs">Elhullás</th><th class="n">Bak %</th><th class="n">Tojó %</th><th class="n">Össz %</th></tr></thead><tbody>
     ${[...rots].sort((p, q) => (p.days < 30) - (q.days < 30) || p.pct - q.pct).map(r => `<tr><td>${esc(r.name)}${r.active ? ' (most)' : r.days < 30 ? ' *' : ''}</td><td class="n hs">${num(r.placed)}</td><td class="n">${r.days}</td><td class="n hs">${num(r.dead)}</td><td class="n">${num(r.pct_male, 2)}</td><td class="n">${num(r.pct_female, 2)}</td><td class="n"><b style="color:${r === best ? 'var(--green)' : r === worst ? 'var(--red)' : 'inherit'}">${num(r.pct, 2)}</b></td></tr>`).join('')}
     </tbody></table></div><p class="muted">* hiányos adat (30 napnál rövidebb), nincs benne az átlagban.</p>
+    ${a.norms && a.norms.bands.some(b => b.p90 != null) ? `<h3>Elhullási riasztás életkor szerint</h3>
+    <p class="muted">A korábbi ${a.norms.rotations} rotáció napi elhullásából számolva, 10 000 madárra, egy napra. Sárga figyelmeztetés jön, ha egy istállóban a napi elhullás a szokásos fölött van (10 napból csak 1-en volt ennyi). Piros riasztás jön, ha több, mint amennyi eddig ebben a korban bármelyik napon volt. 3 db alatt nincs riasztás. Minden lezárt rotációval pontosodik.</p>
+    <div class="scroll"><table><thead><tr><th>Kor</th><th class="n">Általában</th><th class="n">Sárga felett</th><th class="n">Piros felett</th></tr></thead><tbody>
+    ${a.norms.bands.filter(b => b.p90 != null).map(b => `<tr><td>${b.to >= 999 ? b.from + '. naptól' : b.from + '–' + b.to + '. nap'}</td><td class="n">${num(b.med * 1e4, 1)}</td><td class="n">${num(b.p90 * 1e4, 1)}</td><td class="n">${num(b.max * 1e4, 1)}</td></tr>`).join('')}
+    </tbody></table></div>` : ''}
   </section>
   <section data-s="nov" hidden>
     <h2>Növekedési görbe</h2>
@@ -443,7 +461,7 @@ async function vBeall() {
   const mg = isMgr();
   const [users, rots, std] = mg ? await Promise.all([api('/users'), api('/rotations'), api('/growth-standard')]) : [[], [], []];
   const st = S.boot.settings, ph = S.boot.phases;
-  const SET = [['mortality_factor', 'Elhullás riasztás: az átlag hányszorosa fölött', .1], ['mortality_min', 'Elhullás riasztás: legalább ennyi db/nap', 1], ['water_dev_pct', 'Víz eltérés (%)', 1], ['gas_dev_pct', 'Gáz eltérés (%)', 1], ['growth_dev_pct', 'Célsúlytól eltérés (%)', 1], ['feed_lead_days', 'Táp szállítási idő (nap)', 1], ['gas_lead_days', 'Gáz szállítási idő (nap)', 1], ['rearing_days', 'Előnevelés hossza (nap)', 1]];
+  const SET = [['feed_w14_kg', 'Takarmány 1–4. hét (kg/madár, összesen)', .01], ['feed_w56_kg', 'Takarmány 5–6. hét (kg/madár, összesen)', .01], ['water_per_feed', 'Víz: a takarmány hányszorosa (l/kg)', .1], ['water_dev_pct', 'Víz eltérés (%)', 1], ['gas_dev_pct', 'Gáz eltérés (%)', 1], ['growth_dev_pct', 'Célsúlytól eltérés (%)', 1], ['feed_lead_days', 'Táp szállítási idő (nap)', 1], ['gas_lead_days', 'Gáz szállítási idő (nap)', 1], ['rearing_days', 'Előnevelés hossza (nap)', 1]];
   const people = mg ? users : S.boot.users;
   const owner = me.role === 'owner';
   shell(`<h2>${mg ? 'Beállítások' : 'Profilom'}</h2>
@@ -451,11 +469,11 @@ async function vBeall() {
   <form class="box" id="pw"><h4>Saját jelszó</h4><div class="fields"><label class="f">Régi jelszó<input type="password" name="o" autocomplete="current-password" required></label><label class="f">Új jelszó<input type="password" name="n" autocomplete="new-password" minlength="6" required></label></div><button class="btn small" style="margin-top:10px">Csere</button></form>
   ${mg ? `<h3>Dolgozók</h3>
   <div class="scroll"><table><tbody>${people.map(u => `<tr><td>${esc(u.name)}<div class="muted">${esc(u.username)}</div></td><td><span class="pill ${u.role}">${ROLE[u.role]}</span>${u.active ? '' : ' <span class="pill">letiltva</span>'}</td>
-    <td class="n">${owner && u.role !== 'owner' ? `<button class="btn sec small" data-role="${esc(u.id)}" data-v="${u.role === 'worker' ? 'manager' : 'worker'}">${u.role === 'worker' ? 'Telepvezető legyen' : 'Dolgozó legyen'}</button> <button class="btn sec small" data-act="${esc(u.id)}" data-v="${u.active ? 0 : 1}">${u.active ? 'Letilt' : 'Engedélyez'}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
+    <td class="n">${owner && u.id !== EF.S.config.owner && u.id !== me.id ? `<select class="small" data-role="${esc(u.id)}" aria-label="Szerepkör">${['worker', 'manager', 'owner'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r === 'owner' ? 'Társtulaj' : ROLE[r]}</option>`).join('')}</select> <button class="btn sec small" data-act="${esc(u.id)}" data-v="${u.active ? 0 : 1}">${u.active ? 'Letilt' : 'Engedélyez'}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>
   ${owner ? `<form class="box" id="nu" style="margin-top:10px"><h4>Új profil</h4><div class="fields">
     <label class="f">Név<input name="name" required maxlength="80"></label><label class="f">Felhasználónév<input name="username" required pattern="[a-z0-9._\\-]{3,40}" autocapitalize="none" placeholder="pl. kovacs.peter"></label>
     <label class="f">Kezdő jelszó<input name="password" required minlength="6"></label>
-    <label class="f">Szerepkör<select name="role"><option value="worker">Dolgozó</option><option value="manager">Telepvezető</option></select></label></div>
+    <label class="f">Szerepkör<select name="role"><option value="worker">Dolgozó</option><option value="manager">Telepvezető</option><option value="owner">Társtulaj (mindent kezelhet)</option></select></label></div>
     <button class="btn small" style="margin-top:10px">Létrehozás</button>
     <p class="muted" style="margin:8px 0 0">Add meg neki a felhasználónevet és a jelszót, meg az app linkjét. Elfelejtett jelszónál tiltsd le a régit, és hozz létre új profilt.</p></form>` : '<p class="muted">Új profilt a tulaj hozhat létre.</p>'}` : ''}
   ${mg ? `
@@ -464,6 +482,7 @@ async function vBeall() {
   ${rots.map(r => `<div class="row log"><div class="grow"><b>${esc(r.name)}</b> <span class="muted">${huDate(r.start_date)} · ${r.stalls} istálló${r.historical ? ' · Excelből' : ''}</span></div>${r.active ? '<span class="pill owner">aktív</span>' : r.historical ? '' : `<button class="btn sec small" data-rot="${r.id}">Aktívvá tesz</button>`}</div>`).join('')}
   <form class="box" id="nr" style="margin-top:10px"><h4>Új rotáció indítása</h4><div class="fields">
     <label class="f">Név<input name="name" required maxlength="60" placeholder="pl. 2027.01.15"></label><label class="f">Betelepítés napja<input name="start_date" type="date" required value="${S.boot.today}"></label></div>
+    <p class="muted" style="margin:6px 0 0">Ha csak egy istállóba telepítesz, a többibe írj 0-t. Az áthordást később a Rögzítés oldalon add meg.</p>
     <div id="stl"></div><button type="button" class="btn sec small" id="adds" style="margin-top:8px">+ Istálló</button>
     <button class="btn small w" style="margin-top:10px">Rotáció indítása</button></form>
 
@@ -478,7 +497,7 @@ async function vBeall() {
   <form class="box" id="pf"><div id="phl">${ph.map(p => phaseRow(p)).join('')}</div><button type="button" class="btn sec small" id="addp" style="margin-top:8px">+ Fázis</button> <button class="btn small" style="margin-top:8px">Mentés</button>
   <p class="muted">Igazítsd a takarmánygyártó ajánlásához.</p></form>
 
-  <h3>Célgörbe (élősúly kg, heti takarmány kg/madár)</h3>
+  <h3>Célgörbe (élősúly kg)</h3><p class="muted">A takarmány- és vízigényt az app a fenti 1–4. és 5–6. heti értékből számolja, a heti takarmány oszlop csak tájékoztató.</p>
   <form class="box" id="gf"><div class="scroll"><table><thead><tr><th>Hét</th><th>Bak súly</th><th>Bak takarmány</th><th>Tojó súly</th><th>Tojó takarmány</th></tr></thead><tbody>
   ${[...new Set(std.map(r => r.week))].map(w => { const m = std.find(r => r.week === w && r.sex === 'M') || {}, f = std.find(r => r.week === w && r.sex === 'F') || {};
     return `<tr data-w="${w}"><td>${w}.</td><td><input name="mw" type="number" step="any" value="${m.weight_kg ?? ''}"></td><td><input name="mf" type="number" step="any" value="${m.feed_week_kg ?? ''}"></td><td><input name="fw" type="number" step="any" value="${f.weight_kg ?? ''}"></td><td><input name="ff" type="number" step="any" value="${f.feed_week_kg ?? ''}"></td></tr>`; }).join('')}
@@ -489,7 +508,7 @@ async function vBeall() {
   if (!mg) return;
   const act = async (fn, msg) => { try { await fn(); toast(msg); await refreshBoot(); route(); } catch (e) { toast(e.message, true); } };
   document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => act(() => api('/users/' + b.dataset.act, { method: 'PATCH', body: { active: b.dataset.v === '1' } }), 'Mentve'));
-  document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => act(() => api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.v } }), 'Szerepkör mentve'));
+  document.querySelectorAll('[data-role]').forEach(b => b.onchange = () => act(() => api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.value } }), 'Szerepkör mentve'));
   const hf = $('#hf'); if (hf) hf.onchange = async () => { try { const data = JSON.parse(await hf.files[0].text()); const r = await api('/history', { method: 'PUT', body: Array.isArray(data) ? data : data.rotations }); toast(r.count + ' rotáció betöltve'); route(true); } catch (e) { toast(e.message || 'Hibás fájl', true); } };
   const nu = $('#nu'); if (nu) nu.onsubmit = e => { e.preventDefault(); const f = e.target; act(() => api('/users', { method: 'POST', body: { name: f.name.value, username: f.username.value.trim().toLowerCase(), password: f.password.value, role: f.role.value } }), 'Profil létrehozva'); };
   const stl = $('#stl');

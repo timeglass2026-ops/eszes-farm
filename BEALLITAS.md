@@ -53,6 +53,11 @@ Minden ingyenes. Kb. 15 perc. Két dolog kell hozzá: egy **GitHub tároló** (o
 
 ## Jó tudni
 
+- **Társtulaj (pl. Eszes Csaba):** a Beállításokban új profilnál válaszd a **Társtulaj** szerepkört. Ugyanazt tudja, mint a tulaj (profilok, rotációk, előzmények). Ehhez a Firebase-ben egyszer újra be kell másolni a `firestore.rules` fájl tartalmát (Firestore › Rules › Publish).
+- **Egy istállós betelepítés:** új rotációnál a többi istállóba írj 0-t. Amikor áthordjátok a madarak egy részét, a **Rögzítés** oldalon az **Áthordás istállók között** résznél add meg, hány bakot és tojót vittetek át. Utána a riasztások az új létszámokkal számolnak.
+- **Elhullási riasztás:** a határokat az app a korábbi rotációkból számolja életkor szerint (Elemzés › Rotációk alján látod). Sárga: a szokásosnál több (10 napból csak 1-en volt ennyi). Piros: több, mint eddig bármelyik napon ebben a korban.
+- **Takarmány és víz norma:** az Aviagen B.U.T. 6 hivatalos görbéje, a telep adataihoz igazítva (1–4. hét 1,59 kg, 5–6. hét 2,1 kg madaranként). Víz: a takarmány kétszerese literben, 20–25 °C-on. Mindhárom szám átírható a Beállításokban.
+
 - **Elfelejtett jelszó:** a Beállításokban tiltsd le a régi profilt, és hozz létre újat (a régi beírásai megmaradnak a naplóban).
 - **Ébresztők:** a feladat kiírásakor megadott időpontokra (pl. `22:00, 01:00, 03:30`) az ntfy legfeljebb 3 nappal előre tud időzíteni. A távolabbi napok ébresztőit az app akkor ütemezi be, amikor a dolgozó vagy egy vezető megnyitja az appot (naponta egyszer elég). Ha egy időzített feladatot törölsz, a már beütemezett ébresztő még megszólalhat.
 - **Ingyenes keret:** a Firebase ingyenes csomagja napi 50 000 olvasást és 20 000 írást ad. Egy telepnek ez bőven elég.

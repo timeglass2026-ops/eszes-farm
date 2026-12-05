@@ -7,7 +7,11 @@ service cloud.firestore {
     function mainPath() { return /databases/$(database)/documents/config/main; }
     function cfg() { return get(mainPath()).data; }
     function signedIn() { return request.auth != null; }
-    function isOwner() { return signedIn() && exists(mainPath()) && cfg().owner == request.auth.uid; }
+    // tulaj: aki a telepet létrehozta, vagy akit a tulaj társtulajnak állított be
+    function isOwner() {
+      return signedIn() && exists(mainPath()) && (cfg().owner == request.auth.uid ||
+        (request.auth.uid in cfg().people && cfg().people[request.auth.uid].role == 'owner' && cfg().people[request.auth.uid].active == true));
+    }
     function member() {
       return signedIn() && exists(mainPath()) && (cfg().owner == request.auth.uid ||
         (request.auth.uid in cfg().people && cfg().people[request.auth.uid].active == true));
