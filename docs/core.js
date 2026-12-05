@@ -19,7 +19,7 @@ class ApiError extends Error { constructor(status, m) { super(m); this.status = 
 const bad = m => new ApiError(400, m);
 const forbid = m => new ApiError(403, m);
 
-const DEFAULT_SETTINGS = { feed_lead_days: 2, gas_lead_days: 3, mortality_factor: 1.5, mortality_min: 5, feed_w14_kg: 1.59, feed_w56_kg: 2.1, water_per_feed: 2, water_dev_pct: 25, gas_dev_pct: 25, growth_dev_pct: 8, rearing_days: 42 };
+const DEFAULT_SETTINGS = { feed_lead_days: 2, gas_lead_days: 3, leave_days: 20, mortality_factor: 1.5, mortality_min: 5, feed_w14_kg: 1.59, feed_w56_kg: 2.1, water_per_feed: 2, water_dev_pct: 25, gas_dev_pct: 25, growth_dev_pct: 8, rearing_days: 42 };
 const GROWTH = { M: [[0.16, 0.17], [0.36, 0.22], [0.73, 0.45], [1.34, 0.76], [2.06, 0.97], [2.94, 1.26], [3.99, 1.57], [5.10, 1.81]],
   F: [[0.15, 0.17], [0.38, 0.29], [0.71, 0.44], [1.16, 0.64], [1.71, 0.87], [2.49, 1.21], [3.33, 1.46], [4.27, 1.69]] };
 // Aviagen B.U.T. 6 hivatalos napi takarmányfelvétele hetenként (g/madár/nap, 1–6. hét).
@@ -31,8 +31,8 @@ const CFG_WK = 999999;            // az állandó dokumentum „hete”, hogy ug
 const weekNo = (ms = Date.now()) => Math.floor(ms / DAY / 7);
 const EMAIL_DOMAIN = '@eszes-farm.app';
 const NTFY = 'https://ntfy.sh/';
-const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'move'];
-const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move', 'med'];
+const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'move', 'pushok', 'leave', 'leaveok'];
+const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move', 'med', 'leaveok'];
 // elhullási riasztás: életkor-sávok, a határokat a korábbi rotációk adataiból számolja
 const MORT_BANDS = [[1, 3], [4, 7], [8, 14], [15, 21], [22, 28], [29, 35], [36, 999]];
 const MORT_MIN = 3; // ennél kevesebb elhullásra nem riaszt
@@ -96,7 +96,7 @@ function tables() {
     const addHist = (h, historical) => {
       const rid = (historical ? 'h:' : 'a:') + (h.id || h.name);
       if (rotations.some(r => r.id === rid)) return;
-      rotations.push({ id: rid, name: h.name, start_date: h.start, active: false, historical: true, excel: historical });
+      rotations.push({ id: rid, name: h.name, start_date: h.start, active: false, historical: true, excel: historical, incomplete: h.complete === false });
       const sid = rid + ':s';
       stalls.push({ id: sid, rotation_id: rid, name: 'Teljes telep', placed_male: h.placed_male, placed_female: h.placed_female });
       (h.days || []).forEach((d, i) => entries.push({ stall_id: sid, date: d.date || addDays(h.start, i + 1), dead_male: d.dead_male ?? d[0], dead_female: d.dead_female ?? d[1] }));
@@ -146,13 +146,13 @@ function rotationSeries(T, rot) {
   for (const e of T.entries) if (ids.has(e.stall_id)) { const d = diffDays(e.date, rot.start_date); if (d >= 1) { const v = byDay[d - 1] || (byDay[d - 1] = { m: 0, f: 0 }); v.m += e.dead_male; v.f += e.dead_female; } }
   let tm = 0, tf = 0; const daily = [], cum = [];
   for (let i = 0; i < byDay.length; i++) { const v = byDay[i] || { m: 0, f: 0 }; tm += v.m; tf += v.f; daily.push(v.m + v.f); cum.push(placed ? (tm + tf) / placed * 100 : 0); }
-  return { id: rot.id, name: rot.name, start_date: rot.start_date, active: !!rot.active, historical: !!rot.historical, placed, placed_male: placedMale, placed_female: placed - placedMale,
+  return { id: rot.id, name: rot.name, start_date: rot.start_date, active: !!rot.active, historical: !!rot.historical, incomplete: !!rot.incomplete, placed, placed_male: placedMale, placed_female: placed - placedMale,
     stalls: stalls.length, dead: tm + tf, dead_male: tm, dead_female: tf, pct: placed ? (tm + tf) / placed * 100 : 0,
     pct_male: placedMale ? tm / placedMale * 100 : 0, pct_female: placed - placedMale ? tf / (placed - placedMale) * 100 : 0, days: byDay.length, daily, cum };
 }
 const allSeries = T => cached('series', () => T.rotations.map(r => rotationSeries(T, r)));
 function baseline(series, excludeId) {
-  const done = series.filter(s => s.id !== excludeId && !s.active && s.placed && s.days >= 30);
+  const done = series.filter(s => s.id !== excludeId && !s.active && !s.incomplete && s.placed && s.days >= 30);
   const max = Math.max(0, ...done.map(s => s.days)); const rate = [], avgCum = [];
   for (let i = 0; i < max; i++) { const v = done.filter(s => i < s.days).map(s => s.daily[i] / s.placed); rate.push(v.length >= 3 ? v.reduce((a, b) => a + b, 0) / v.length : null); }
   for (let i = 0; i < max; i++) { const v = done.filter(s => i < s.days).map(s => s.cum[i]); if (v.length < 3) break; avgCum.push(v.reduce((a, b) => a + b, 0) / v.length); }
@@ -422,9 +422,22 @@ async function pushAlerts() {
 // ---------- a felület „API”-ja ----------
 const me = () => ({ id: S.myId, name: nameOf(S.myId), role: roleOf(S.myId) });
 const isMgr = () => ['owner', 'manager'].includes(roleOf(S.myId));
+// szabadságok: kérés (bárki a sajátját), jóváhagyás (vezető); a napokat naptári napként számolja, mert a telep minden nap működik
+function leaves(year) {
+  const R = resolve(), dec = new Map(R.cur('leaveok').map(x => [x.k, x.ok]));
+  const list = R.cur('leave').filter(l => !l.deleted && l.from && (!year || l.from.slice(0, 4) === String(year)))
+    .filter(l => roleOf(l.author) && (l.author === l.uid || ['owner', 'manager'].includes(roleOf(l.author))))
+    .map(l => ({ id: l.k, user_id: l.uid, name: nameOf(l.uid), from: l.from, to: l.to, days: diffDays(l.to, l.from) + 1, note: l.note || '', status: dec.has(l.k) ? (dec.get(l.k) ? 'ok' : 'no') : 'wait' }))
+    .sort((a, b) => a.from < b.from ? -1 : 1);
+  const st = tables().settings, ppl = S.config.people || {};
+  const per = users().filter(u => u.active).map(u => { const mine = list.filter(l => l.user_id === u.id), sum = s => mine.filter(l => l.status === s).reduce((a, l) => a + l.days, 0);
+    const total = (ppl[u.id] && ppl[u.id].leave_days != null) ? ppl[u.id].leave_days : st.leave_days; return { user_id: u.id, name: u.name, total, used: sum('ok'), pending: sum('wait'), left: total - sum('ok') }; });
+  return { year: year ? String(year) : null, list, per };
+}
 function users() {
   const ppl = (S.config && S.config.people) || {};
-  return Object.entries(ppl).map(([id, p]) => ({ id, name: p.name || 'Ismeretlen', username: p.username || '', role: S.config.owner === id ? 'owner' : p.role, active: p.active !== false, topic: id === S.myId || S.isOwner ? p.topic : undefined }))
+  const ok = new Set(resolve().cur('pushok').filter(x => x.k === x.author).map(x => x.author));
+  return Object.entries(ppl).map(([id, p]) => ({ id, name: p.name || 'Ismeretlen', username: p.username || '', role: S.config.owner === id ? 'owner' : p.role, active: p.active !== false, push: ok.has(id), topic: id === S.myId || S.isOwner ? p.topic : undefined }))
     .sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name, 'hu'));
 }
 function canWrite(existing, date) {
@@ -514,6 +527,26 @@ async function api(path, opt = {}) {
     await put('done', t.id, { done: !!b.done, title: t.title }); return { ok: true }; }
   if (method === 'DELETE' && seg[0] === 'tasks') { needMgr(); const t = T.tasks.find(x => x.id === seg[1]); if (!t) throw new ApiError(404, 'Nincs ilyen feladat.');
     await put('task', t.id, { title: t.title, date: t.date, at: t.at, assignee: t.assignee_id, deleted: true }); return { ok: true }; }
+  if (R('GET', /^\/leaves$/)) return leaves(q.year || n.date.slice(0, 4));
+  if (R('POST', /^\/leaves$/)) { if (!roleOf(S.myId)) throw forbid('Még nincs szerepköröd.');
+    const uid = isMgr() && b.user_id ? b.user_id : S.myId; if (!S.config.people[uid] && uid !== S.config.owner) throw bad('Nincs ilyen dolgozó.');
+    const from = vDate(b.from), to = vDate(b.to || b.from); if (to < from) throw bad('Az utolsó nap nem lehet az első előtt.'); if (diffDays(to, from) > 60) throw bad('Egyszerre legfeljebb 61 nap kérhető.');
+    if (from.slice(0, 4) !== to.slice(0, 4)) throw bad('Évfordulón átnyúló szabadságot két részletben add meg.');
+    const L = leaves(from.slice(0, 4)).list; if (L.some(l => l.user_id === uid && l.status !== 'no' && l.from <= to && l.to >= from)) throw bad('Erre a napra már van szabadság kérve.');
+    const id = 'lv' + Date.now().toString(36), note = vStr(b.note, 'Megjegyzés', 200);
+    await put('leave', id, { uid, from, to, note });
+    if (isMgr()) await put('leaveok', id, { ok: true });
+    else for (const [pid, p] of Object.entries(S.config.people || {})) if (p.active !== false && ['owner', 'manager'].includes(roleOf(pid)))
+      ntfy(p.topic, '🌴 Szabadságkérés: ' + nameOf(uid), `${hd(from)}${to !== from ? ' – ' + hd(to) : ''} (${diffDays(to, from) + 1} nap)${note ? ' · ' + note : ''}. Jóváhagyás: Beosztás oldal.`).catch(() => {});
+    return { ok: true }; }
+  if (method === 'PATCH' && seg[0] === 'leaves') { const l = leaves(null).list.find(x => x.id === seg[1]); if (!l) throw new ApiError(404, 'Nincs ilyen kérés.');
+    if (b.cancel) { if (l.user_id !== S.myId && !isMgr()) throw forbid('Ezt nem vonhatod vissza.'); if (!isMgr() && l.status === 'ok' && l.from <= n.date) throw bad('Elkezdett szabadságot a vezető vonhat vissza.');
+      await put('leave', l.id, { uid: l.user_id, from: l.from, to: l.to, note: l.note, deleted: true }); return { ok: true }; }
+    needMgr(); await put('leaveok', l.id, { ok: !!b.ok });
+    ntfy(topicOf(l.user_id), b.ok ? '✅ Szabadság jóváhagyva' : '❌ Szabadság elutasítva', `${hd(l.from)}${l.to !== l.from ? ' – ' + hd(l.to) : ''}`).catch(() => {});
+    return { ok: true }; }
+  if (R('GET', /^\/push$/)) return { done: resolve().cur('pushok').some(x => x.k === S.myId && x.author === S.myId) };
+  if (R('PUT', /^\/push$/)) { if (!roleOf(S.myId)) throw forbid('Még nincs szerepköröd.'); await put('pushok', S.myId, {}); return { ok: true }; }
   if (R('GET', /^\/meds$/)) { const date = vDate(q.date || n.date);
     return (T.meds || []).filter(m => q.all ? m.to >= addDays(n.date, -14) : m.from <= date && m.to >= date).sort((a, b) => a.from < b.from ? -1 : 1)
       .map(m => ({ ...m, user_name: nameOf(m.user_id), day: diffDays(date, m.from) + 1, days: diffDays(m.to, m.from) + 1 })); }
@@ -555,13 +588,14 @@ async function api(path, opt = {}) {
     const id = seg[1], cfg = JSON.parse(JSON.stringify(S.config)); const pp = cfg.people[id]; if (!pp) throw new ApiError(404, 'Nincs ilyen profil.');
     if (b.role) { if (!['owner', 'manager', 'worker'].includes(b.role)) throw bad('Hibás szerepkör.'); if (id === cfg.owner) throw bad('A tulaj szerepköre nem változtatható.'); pp.role = b.role; }
     if (b.name != null) pp.name = vStr(b.name, 'Név', 80, true);
+    if (b.leave_days != null) pp.leave_days = vInt(b.leave_days, 'Szabadság (nap/év)', 0, 365);
     if (b.active != null) { if (id === cfg.owner) throw bad('A tulajt nem lehet letiltani.'); pp.active = !!b.active; }
     await setConfig(cfg); return { ok: true }; }
   if (R('PUT', /^\/history$/)) {
     if (!S.isOwner) throw forbid('Ezt csak a tulaj teheti meg.');
     if (!Array.isArray(b) || !b.length || b.length > 60) throw bad('A fájlban nincsenek rotációk.');
     const rots = b.map(h => ({ name: vStr(h.name, 'Rotáció neve', 60, true), start: vDate(h.start), placed_male: vInt(h.placed_male, 'Bak', 0, 500000), placed_female: vInt(h.placed_female, 'Tojó', 0, 500000),
-      days: (Array.isArray(h.days) ? h.days : []).slice(0, 120).map(d => ({ date: vDate(d.date), dead_male: vInt(d.dead_male, 'Elhullás', 0, 100000), dead_female: vInt(d.dead_female, 'Elhullás', 0, 100000) })) }));
+      days: (Array.isArray(h.days) ? h.days : []).slice(0, 120).map(d => ({ date: vDate(d.date), dead_male: vInt(d.dead_male, 'Elhullás', 0, 100000), dead_female: vInt(d.dead_female, 'Elhullás', 0, 100000) })), ...(h.complete === false ? { complete: false } : {}) }));
     try { await S.F.setDoc(S.F.doc(S.db, 'config', 'history'), { rotations: rots }); } catch (e) { fail(e); }
     S.history = rots; notify(); return { ok: true, count: rots.length }; }
   if (R('POST', /^\/me\/password$/)) {
@@ -613,7 +647,7 @@ async function archive(T, rot) {
   for (let i = 0; i < days.length; i++) days[i] = days[i] || [0, 0];
   await put('arch', rot.id, { data: { name: rot.name, start: rot.start_date, placed_male: s.placed_male, placed_female: s.placed_female, days } });
 }
-const TYN = { entry: 'napi rögzítés', farm: 'telep napi adat', siloread: 'silókészlet', weigh: 'súlymérés', task: 'feladat', done: 'feladat', shift: 'beosztás', mood: 'napi hangulat', rot: 'rotáció', activerot: 'aktív rotáció', silodef: 'siló', settings: 'beállítás', phases: 'takarmányfázisok', growth: 'célgörbe', arch: 'rotáció archiválva', move: 'áthordás', med: 'vitamin / gyógyszer kiírás' };
+const TYN = { entry: 'napi rögzítés', farm: 'telep napi adat', siloread: 'silókészlet', weigh: 'súlymérés', task: 'feladat', done: 'feladat', shift: 'beosztás', mood: 'napi hangulat', rot: 'rotáció', activerot: 'aktív rotáció', silodef: 'siló', settings: 'beállítás', phases: 'takarmányfázisok', growth: 'célgörbe', arch: 'rotáció archiválva', move: 'áthordás', med: 'vitamin / gyógyszer kiírás', pushok: 'értesítés beállítva', leave: 'szabadságkérés', leaveok: 'szabadság döntés' };
 function auditRow(x) {
   const r = x.r, d = {};
   const stallName = id => (tables().stalls.find(s => s.id === id) || {}).name || id;

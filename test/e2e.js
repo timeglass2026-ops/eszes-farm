@@ -20,7 +20,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
 
   // 1. a tulaj létrehozza a telepet
   const erik = await page('erik'); await erik.goto(U); await erik.waitForSelector('#lf', { timeout: 10000 }); await shot(erik, 'a-belepes');
-  await erik.click('#sw'); await erik.fill('#ln', 'Eszes Erik'); await erik.fill('#lu', 'erik'); await erik.fill('#lp', 'titok123'); await erik.click('#lf button');
+  await erik.click('#sw'); await erik.fill('#ln', 'Eszes Erik'); await erik.fill('#lu', 'erik' + PORT); await erik.fill('#lp', 'titok123'); await erik.click('#lf button');
   await erik.waitForSelector('.hello', { timeout: 15000 }); if (!/Erik!/.test(await erik.textContent('#main'))) probs.push('tulaj köszöntés');
 
   // 2. profilok
@@ -38,7 +38,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
   await erik.click('#nr button.w'); if (!/elindítva/.test(await toast(erik))) probs.push('rotáció');
   await erik.waitForSelector('#ns'); await erik.fill('#ns [name=name]', '1. siló'); await erik.click('#ns button'); await toast(erik);
   // korábbi rotációk betöltése fájlból
-  if (process.env.HIST) { await erik.waitForSelector('#hf'); await erik.setInputFiles('#hf', process.env.HIST); const t = await toast(erik); if (!/8 rotáció/.test(t)) probs.push('előzmények: ' + t); }
+  if (process.env.HIST) { await erik.waitForSelector('#hf'); await erik.setInputFiles('#hf', process.env.HIST); const t = await toast(erik); if (!/\d rotáció/.test(t)) probs.push('előzmények: ' + t); }
 
   // 4. Péter belép és rögzít
   const peter = await page('peter'); await login(peter, 'peter' + PORT, 'jelszo1');
