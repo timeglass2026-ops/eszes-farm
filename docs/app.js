@@ -10,7 +10,7 @@ const huDate = d => { const [y, m, dd] = d.split('-'); return `${y}. ${m}. ${dd}
 const hm = ts => (typeof ts === 'number' ? new Date(ts) : new Date(String(ts).replace(' ', 'T') + 'Z')).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Budapest' });
 const weekday = d => (new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7;
 let S = { boot: null, view: 'ma', date: null, ai: {} };
-const LOGO = 'icons/logo.svg';
+const LOGO = 'icons/cimer.jpg', MARK = 'icons/emblema-160.png';
 
 async function api(path, opt = {}) { return EF.api(path, opt); }
 let toastT;
@@ -20,14 +20,14 @@ const isMgr = () => S.boot && S.boot.me.role !== 'worker';
 // ---------- belépés, első indítás ----------
 function renderGate(title, text, withLogout) {
   S.boot = null;
-  $('#app').innerHTML = `<div class="login"><img src="${LOGO}" alt=""><h1>Eszes Farm</h1><p class="muted">Pulyka előnevelő telep</p>
+  $('#app').innerHTML = `<div class="login"><img src="${LOGO}" alt="Eszes Farms"><h1 class="sr">Eszes Farm</h1><p class="muted">Pulyka előnevelő telep</p>
   <div class="card" style="text-align:left;margin-top:24px"><b>${esc(title)}</b><div class="muted" style="margin-top:4px">${esc(text)}</div></div>
   ${withLogout ? '<button class="btn sec w" id="lo2" style="margin-top:12px">Kijelentkezés</button>' : ''}</div>`;
   if (withLogout) $('#lo2').onclick = () => EF.logout();
 }
 function renderLogin(mode) {
   const setup = mode === 'setup';
-  $('#app').innerHTML = `<div class="login"><img src="${LOGO}" alt=""><h1>Eszes Farm</h1><p class="muted">${setup ? 'A telep létrehozása (csak egyszer, a tulajnak)' : 'Pulyka előnevelő telep'}</p>
+  $('#app').innerHTML = `<div class="login"><img src="${LOGO}" alt="Eszes Farms"><h1 class="sr">Eszes Farm</h1><p class="muted">${setup ? 'A telep létrehozása (csak egyszer, a tulajnak)' : 'Pulyka előnevelő telep'}</p>
   <form id="lf">${setup ? '<label class="f">A neved<input id="ln" autocomplete="name" required maxlength="80" placeholder="pl. Eszes Erik"></label>' : ''}
   <label class="f">Felhasználónév<input id="lu" autocomplete="username" autocapitalize="none" required ${setup ? 'pattern="[a-z0-9._\\-]{3,40}" placeholder="pl. erik"' : ''}></label>
   <label class="f">Jelszó<input id="lp" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required ${setup ? 'minlength="6"' : ''}></label>
@@ -58,7 +58,7 @@ function shell(inner) {
   const b = S.boot, r = b.rotation;
   const day = r ? Math.round((Date.parse(b.today) - Date.parse(r.start_date)) / 864e5) : null;
   const navKey = ['naplo', 'beall'].includes(S.view) ? 'tob' : S.view;
-  $('#app').innerHTML = `<header class="top"><div class="in"><img src="${LOGO}" alt="">
+  $('#app').innerHTML = `<header class="top"><div class="in"><img src="${MARK}" alt="">
     <div><div class="t">${r ? esc(r.name) + (day >= 0 ? ` · ${day}. életnap` : '') : 'Eszes Farm'}</div>
     <div class="s">${r ? `${b.stalls.length} istálló · ${num(b.stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0))} madár` : 'Nincs aktív rotáció'}</div></div>
     <div class="who">${esc(b.me.name)}<br>${ROLE[b.me.role]}</div></div></header>

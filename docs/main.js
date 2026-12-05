@@ -6,7 +6,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.se
 
 const app = document.getElementById('app');
 if (!firebaseConfig || !firebaseConfig.apiKey) {
-  app.innerHTML = '<div class="login"><img src="icons/logo.svg" alt=""><h1>Eszes Farm</h1><div class="card" style="text-align:left;margin-top:24px"><b>Még nincs beállítva az adatbázis</b><div class="muted" style="margin-top:4px">A docs/firebase-config.js fájlba be kell írni a Firebase projekt adatait. Lásd: BEALLITAS.md.</div></div></div>';
+  app.innerHTML = '<div class="login"><img src="icons/cimer.jpg" alt="Eszes Farms"><h1 class="sr">Eszes Farm</h1><div class="card" style="text-align:left;margin-top:24px"><b>Még nincs beállítva az adatbázis</b><div class="muted" style="margin-top:4px">A docs/firebase-config.js fájlba be kell írni a Firebase projekt adatait. Lásd: BEALLITAS.md.</div></div></div>';
 } else {
   const fb = F.initializeApp(firebaseConfig);
   const p = new URLSearchParams(location.search);
