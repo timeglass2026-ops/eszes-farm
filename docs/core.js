@@ -32,7 +32,7 @@ const weekNo = (ms = Date.now()) => Math.floor(ms / DAY / 7);
 const EMAIL_DOMAIN = '@eszes-farm.app';
 const NTFY = 'https://ntfy.sh/';
 const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'move'];
-const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move'];
+const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move', 'med'];
 // elhullási riasztás: életkor-sávok, a határokat a korábbi rotációk adataiból számolja
 const MORT_BANDS = [[1, 3], [4, 7], [8, 14], [15, 21], [22, 28], [29, 35], [36, 999]];
 const MORT_MIN = 3; // ennél kevesebb elhullásra nem riaszt
@@ -131,7 +131,8 @@ function tables() {
     const shifts = R.cur('shift').filter(s => s.kind).map(s => ({ user_id: s.uid, date: s.date, kind: s.kind }));
     const moods = R.cur('mood').map(m => ({ user_id: m.author, date: m.date, mood: m.mood, note: m.note || '', ts: m.ts }));
     const moves = R.cur('move').filter(m => !m.deleted && m.from).map(m => ({ id: m.k, rotation_id: m.rot, date: m.date, from: m.from, to: m.to, m: m.m || 0, f: m.f || 0, user_id: m.author, ts: m.ts }));
-    return { rotations, stalls, entries, moves, farm, silos, siloReadings, weighings, settings, phases, growth, tasks, shifts, moods };
+    const meds = R.cur('med').filter(m => !m.deleted && m.name).map(m => ({ id: m.k, name: m.name, dose: m.dose || '', from: m.from, to: m.to, note: m.note || '', user_id: m.author, ts: m.ts }));
+    return { rotations, stalls, entries, moves, meds, farm, silos, siloReadings, weighings, settings, phases, growth, tasks, shifts, moods };
   });
 }
 
@@ -513,6 +514,18 @@ async function api(path, opt = {}) {
     await put('done', t.id, { done: !!b.done, title: t.title }); return { ok: true }; }
   if (method === 'DELETE' && seg[0] === 'tasks') { needMgr(); const t = T.tasks.find(x => x.id === seg[1]); if (!t) throw new ApiError(404, 'Nincs ilyen feladat.');
     await put('task', t.id, { title: t.title, date: t.date, at: t.at, assignee: t.assignee_id, deleted: true }); return { ok: true }; }
+  if (R('GET', /^\/meds$/)) { const date = vDate(q.date || n.date);
+    return (T.meds || []).filter(m => q.all ? m.to >= addDays(n.date, -14) : m.from <= date && m.to >= date).sort((a, b) => a.from < b.from ? -1 : 1)
+      .map(m => ({ ...m, user_name: nameOf(m.user_id), day: diffDays(date, m.from) + 1, days: diffDays(m.to, m.from) + 1 })); }
+  if (R('POST', /^\/meds$/)) { needMgr();
+    const v = { name: vStr(b.name, 'Vitamin / gyógyszer neve', 80, true), dose: vStr(b.dose, 'Adag', 120, true), from: vDate(b.from), to: vDate(b.to || b.from), note: vStr(b.note, 'Megjegyzés', 300) };
+    if (v.to < v.from) throw bad('Az utolsó nap nem lehet a kezdés előtt.'); if (diffDays(v.to, v.from) > 60) throw bad('Legfeljebb 60 napra írható ki egyszerre.');
+    await put('med', 'md' + Date.now().toString(36), v);
+    const when = v.from === v.to ? hd(v.from) : `${hd(v.from)} – ${hd(v.to)}`;
+    ntfy(farmTopic(), '💧 Itatás: ' + v.name, `${v.dose} · ${when}${v.note ? ' · ' + v.note : ''}`, null, ['droplet']).catch(() => {});
+    return { ok: true }; }
+  if (method === 'DELETE' && seg[0] === 'meds') { needMgr(); const m = (T.meds || []).find(x => x.id === seg[1]); if (!m) throw new ApiError(404, 'Nincs ilyen kiírás.');
+    await put('med', m.id, { deleted: true }); return { ok: true }; }
   if (R('GET', /^\/moods$/)) { const date = vDate(q.date || n.date);
     return T.moods.filter(m => m.date === date && (isMgr() || m.user_id === S.myId)).map(m => ({ ...m, name: nameOf(m.user_id) })); }
   if (R('PUT', /^\/mood$/)) { if (!roleOf(S.myId)) throw forbid('Még nincs szerepköröd.');
@@ -600,7 +613,7 @@ async function archive(T, rot) {
   for (let i = 0; i < days.length; i++) days[i] = days[i] || [0, 0];
   await put('arch', rot.id, { data: { name: rot.name, start: rot.start_date, placed_male: s.placed_male, placed_female: s.placed_female, days } });
 }
-const TYN = { entry: 'napi rögzítés', farm: 'telep napi adat', siloread: 'silókészlet', weigh: 'súlymérés', task: 'feladat', done: 'feladat', shift: 'beosztás', mood: 'napi hangulat', rot: 'rotáció', activerot: 'aktív rotáció', silodef: 'siló', settings: 'beállítás', phases: 'takarmányfázisok', growth: 'célgörbe', arch: 'rotáció archiválva', move: 'áthordás' };
+const TYN = { entry: 'napi rögzítés', farm: 'telep napi adat', siloread: 'silókészlet', weigh: 'súlymérés', task: 'feladat', done: 'feladat', shift: 'beosztás', mood: 'napi hangulat', rot: 'rotáció', activerot: 'aktív rotáció', silodef: 'siló', settings: 'beállítás', phases: 'takarmányfázisok', growth: 'célgörbe', arch: 'rotáció archiválva', move: 'áthordás', med: 'vitamin / gyógyszer kiírás' };
 function auditRow(x) {
   const r = x.r, d = {};
   const stallName = id => (tables().stalls.find(s => s.id === id) || {}).name || id;

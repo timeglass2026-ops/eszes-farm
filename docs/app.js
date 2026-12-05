@@ -83,7 +83,7 @@ async function route(keep) {
 
 // ---------- Ma ----------
 async function vMa() {
-  const [d, rec, moods] = await Promise.all([api('/dashboard'), api('/recommendations'), isMgr() ? api('/moods') : []]);
+  const [d, rec, moods, meds] = await Promise.all([api('/dashboard'), api('/recommendations'), isMgr() ? api('/moods') : [], api('/meds')]);
   if (!d.rotation) return shell(`<h2>Üdv, ${esc(S.boot.me.name)}!</h2><div class="card alert info"><b>Nincs aktív rotáció</b><span>${isMgr() ? 'A Több › Beállítások menüben indíts új rotációt.' : 'Szólj a telepvezetőnek.'}</span></div>`);
   const k = d.kpi;
   const al = d.alerts;
@@ -103,7 +103,8 @@ async function vMa() {
     <div class="kpi"><div class="l">Gáz ma</div><div class="v">${k.gas_today == null ? '–' : num(k.gas_today) + ' m³'}</div><div class="d ${devCls(k.gas_today, k.gas_avg)}">${k.gas_avg == null ? 'gázóra kell 2 napról' : 'átlag ' + num(k.gas_avg) + ' m³'}</div></div>
   </div>
   ${isMgr() ? moodCard(moods) : ''}
-  ${d.farm && d.farm.medication ? `<div class="card"><b>Most isszák:</b> ${esc(d.farm.medication)}<div class="ro">Beírta: ${esc(d.farm.user_name || '–')}, ${huDate(d.farm.date)}</div></div>` : ''}
+  ${medCard(meds, 'Ma ezt isszák')}
+  ${d.farm && d.farm.medication ? `<div class="card"><b>Dolgozói megjegyzés az itatásról:</b> ${esc(d.farm.medication)}<div class="ro">Beírta: ${esc(d.farm.user_name || '–')}, ${huDate(d.farm.date)}</div></div>` : ''}
   <h3>Istállók ma</h3>
   <div class="scroll"><table><thead><tr><th>Istálló</th><th class="n">Élő</th><th class="n">Elhullás</th><th class="n">Víz (l)</th><th>Rögzítette</th></tr></thead><tbody>
   ${d.stalls.map(s => `<tr><td>${esc(s.name)}</td><td class="n">${num(s.alive)}</td><td class="n">${s.dead_today == null ? '–' : num(s.dead_today)}</td><td class="n">${s.water_today == null ? '–' : num(s.water_today)}</td><td>${s.entry ? esc(s.entry.user_name || '') : '<span class="muted">még nincs</span>'}</td></tr>`).join('')}
@@ -129,11 +130,13 @@ function moodCard(list) {
   return `<h3>Csapat hangulata ma ${moodOf(Math.round(avg))[1]}</h3><div class="card">${list.sort((a, b) => a.mood - b.mood).map(m => `<div class="row" style="gap:8px;padding:3px 0"><span style="font-size:20px">${moodOf(m.mood)[1]}</span><b>${esc(m.name)}</b><span class="muted">${esc(moodOf(m.mood)[2].toLowerCase())}${m.note ? ' · ' + esc(m.note) : ''}</span></div>`).join('')}
     ${low.length ? `<div class="ro" style="color:var(--red)">${low.length} fő rosszul vagy fáradtan érzi magát. Érdemes rákérdezni.</div>` : ''}</div>`;
 }
+function medCard(list, title) { if (!list.length) return '';
+  return `<div class="box"><h4>${title}</h4>${list.map(m => `<div style="margin-top:6px"><b>💧 ${esc(m.name)}</b> · ${esc(m.dose)}<div class="muted">${m.days > 1 ? `${m.day}. nap a ${m.days}-ból · ` : ''}${esc(m.note)}${m.note ? ' · ' : ''}kiírta: ${esc(m.user_name)}</div></div>`).join('')}</div>`; }
 async function vSzia() {
   const me = S.boot.me, today = S.boot.today, h = EF.nowParts().hour;
   const first = me.name.trim().split(/\s+/).slice(-1)[0];
   const hi = h < 5 ? 'Jó éjszakát' : h < 10 ? 'Jó reggelt' : h < 18 ? 'Szép napot' : h < 22 ? 'Jó estét' : 'Jó éjszakát';
-  const [mine, tasks, d] = await Promise.all([api('/moods'), api('/tasks?date=' + today), api('/dashboard')]);
+  const [mine, tasks, d, meds] = await Promise.all([api('/moods'), api('/tasks?date=' + today), api('/dashboard'), api('/meds')]);
   const my = mine.find(m => m.user_id === me.id);
   const myTasks = tasks.filter(t => !t.assignee_id || t.assignee_id === me.id);
   const open = myTasks.filter(t => !t.done).length, red = d.alerts.filter(a => a.level === 'red').length;
@@ -145,6 +148,7 @@ async function vSzia() {
     <div class="moods">${MOODS.map(([v, e, l]) => `<button type="button" class="mood${my && my.mood === v ? ' on' : ''}" data-m="${v}" aria-pressed="${my && my.mood === v}"><span>${e}</span>${l}</button>`).join('')}</div>
     <label class="f" style="margin-top:8px">Ha szeretnéd, írd le pár szóban<input id="mn" maxlength="200" value="${esc(my ? my.note : '')}" placeholder="pl. kicsit fáj a hátam"></label>
     <div id="mt" class="muted" style="margin-top:6px">${my ? 'Köszönjük, hogy megírtad! Bármikor átírhatod.' : 'A telepvezető és a tulaj látja.'}</div></div>
+  ${medCard(meds, 'Ma ezt isszák')}
   <h3>${myTasks.length ? `Mai feladataid · ${open ? open + ' van hátra' : 'mind kész 🎉'}` : 'Mai feladataid'}</h3>
   ${myTasks.length ? myTasks.map(t => `<div class="task ${t.done ? 'done' : ''}"><input type="checkbox" data-id="${t.id}" ${t.done ? 'checked' : ''} aria-label="Kész"><div class="grow"><div class="t">${t.at ? `<span class="pill">${esc(t.at)}</span> ` : ''}${esc(t.title)}</div><div class="s">${t.assignee_id ? 'neked' : 'bárki elvégezheti'}${t.done ? ' · kész: ' + esc(t.done_by_name || '') : ''}</div></div></div>`).join('') : '<div class="card muted">Ma nincs kiírt feladatod. Nézd meg a Rögzítés oldalt, hogy minden be van-e írva.</div>'}
   <div id="ics"></div>
@@ -184,7 +188,7 @@ async function icsBox(el) {
 async function vRog() {
   const today = S.boot.today;
   const date = S.date || today;
-  const d = await api('/entries?date=' + date);
+  const [d, meds, medAll] = await Promise.all([api('/entries?date=' + date), api('/meds?date=' + date), isMgr() ? api('/meds?all=1') : []]);
   const me = S.boot.me, worker = me.role === 'worker';
   const dateOk = !worker || date === today || date === addDays(today, -1);
   const can = uid => dateOk && (!worker || !uid || uid === me.id);
@@ -195,6 +199,17 @@ async function vRog() {
   shell(`
   <div class="row" style="margin-top:14px"><label class="f grow">Nap<input type="date" id="dt" value="${date}" max="${today}"></label>
   <div class="muted" style="align-self:flex-end;padding-bottom:10px">${d.day != null ? d.day + '. életnap' : ''}</div></div>
+  ${medCard(meds, date === today ? 'Ma ezt isszák' : 'Ezen a napon ezt itták')}
+  ${!worker ? `<details class="box" ${meds.length ? '' : 'open'}><summary><b>Vitamin / gyógyszer kiírása</b></summary>
+    ${medAll.map(m => `<div class="row log"><div class="grow"><b>${esc(m.name)}</b> · ${esc(m.dose)} <span class="muted">${huDate(m.from)}${m.to !== m.from ? ' – ' + huDate(m.to) : ''}</span></div><button type="button" class="btn sec small" data-meddel="${m.id}">Törlés</button></div>`).join('')}
+    <form id="md" style="margin-top:8px"><div class="fields">
+    <label class="f">Vitamin / gyógyszer<input name="name" required maxlength="80" placeholder="pl. AD3E vitamin"></label>
+    <label class="f">Adag<input name="dose" required maxlength="120" placeholder="pl. 1 l / 1000 l víz"></label>
+    <label class="f">Első nap<input name="from" type="date" required value="${date}"></label>
+    <label class="f">Utolsó nap<input name="to" type="date" required value="${date}"></label>
+    <label class="f" style="grid-column:1/-1">Megjegyzés<input name="note" maxlength="300" placeholder="pl. reggel 6-kor a tartályba, 4 órán át"></label></div>
+    <p class="muted" style="margin:6px 0 0">Mentéskor mindenki értesítést kap a telefonjára.</p>
+    <button class="btn small" style="margin-top:10px">Kiírás</button></form></details>` : ''}
   ${d.stalls.length ? '' : '<div class="empty">Nincs aktív rotáció.</div>'}
   ${d.stalls.map(s => { const c = can(s.user_id);
     if (s.alive <= 0 && s.dead_male == null) return `<div class="box"><h4>${esc(s.name)}<small>üres</small></h4><p class="muted" style="margin:0">Még nincs benne madár. Az áthordás után itt lehet rögzíteni.</p></div>`;
@@ -216,7 +231,7 @@ async function vRog() {
   ${d.stalls.length ? `<form class="box" id="farm"><h4>Telep szint${by(d.farm?.user_name, d.farm?.updated_at)}</h4><div class="fields">
     <label class="f">Gázóra állás (m³)<input name="gas_meter" type="number" inputmode="decimal" step="any" min="0" value="${d.farm?.gas_meter ?? ''}" ${dis(can(d.farm?.user_id))}></label>
     <label class="f">Gáztartály (%)<input name="gas_tank_pct" type="number" inputmode="decimal" step="any" min="0" max="100" value="${d.farm?.gas_tank_pct ?? ''}" ${dis(can(d.farm?.user_id))}></label>
-    <label class="f" style="grid-column:1/-1">Gyógyszer / vitamin az ivóvízben<input name="medication" maxlength="200" placeholder="pl. AD3E vitamin, 3/5. nap" value="${esc(d.farm?.medication || '')}" ${dis(can(d.farm?.user_id))}></label></div>
+    <label class="f" style="grid-column:1/-1">Megjegyzés az itatáshoz (ha eltért a kiírástól)<input name="medication" maxlength="200" placeholder="pl. csak 10-kor került be" value="${esc(d.farm?.medication || '')}" ${dis(can(d.farm?.user_id))}></label></div>
     ${can(d.farm?.user_id) ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(false)}</form>` : ''}
   ${d.silos.length ? `<h3>Silókészlet</h3>${d.silos.map(s => { const c = can(s.user_id); return `<form class="box" data-silo="${s.id}"><h4>${esc(s.name)} <small>${num(s.capacity_t)} t-s · ${s.user_name ? esc(s.user_name) : 'még nincs mérve ma'}</small></h4><div class="fields">
     <label class="f">Készlet most (t)<input name="level_t" type="number" inputmode="decimal" step="any" min="0" value="${s.level_t ?? ''}" ${dis(c)}></label>
@@ -235,6 +250,8 @@ async function vRog() {
   };
   document.querySelectorAll('form[data-stall]').forEach(f => f.onsubmit = e => { e.preventDefault();
     send(f, `/entries/${f.dataset.stall}/${date}`, 'PUT', { dead_male: val(f, 'dead_male') || 0, dead_female: val(f, 'dead_female') || 0, water_meter: val(f, 'water_meter'), note: val(f, 'note') }); });
+  const md = $('#md'); if (md) md.onsubmit = e => { e.preventDefault(); send(md, '/meds', 'POST', { name: val(md, 'name'), dose: val(md, 'dose'), from: val(md, 'from'), to: val(md, 'to'), note: val(md, 'note') }); };
+  document.querySelectorAll('[data-meddel]').forEach(b => b.onclick = async () => { try { await api('/meds/' + b.dataset.meddel, { method: 'DELETE' }); toast('Kiírás törölve'); route(); } catch (e) { toast(e.message, true); } });
   const mv = $('#mv'); if (mv) mv.onsubmit = e => { e.preventDefault(); send(mv, '/moves', 'POST', { date, from: val(mv, 'from'), to: val(mv, 'to'), m: val(mv, 'm') || 0, f: val(mv, 'f') || 0 }); };
   document.querySelectorAll('[data-mvdel]').forEach(b => b.onclick = async () => { try { await api('/moves/' + b.dataset.mvdel, { method: 'DELETE' }); toast('Áthordás törölve'); route(); } catch (e) { toast(e.message, true); } });
   const ff = $('#farm'); if (ff) ff.onsubmit = e => { e.preventDefault(); send(ff, `/farm/${date}`, 'PUT', { gas_meter: val(ff, 'gas_meter'), gas_tank_pct: val(ff, 'gas_tank_pct'), medication: val(ff, 'medication') }); };
