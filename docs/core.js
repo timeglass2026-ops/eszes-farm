@@ -375,6 +375,41 @@ function recommendations(T, today, hourNow) {
   return out;
 }
 
+// ---------- heti fajlagos mutatók ----------
+// Hetente: elhullás, átlagsúly, napi súlygyarapodás, takarmány és víz madaranként, takarmányhasznosítás (FCR), gáz.
+// A takarmányt a silóleolvasásokból számolja (készletcsökkenés + beszállítás); ha nincs elég leolvasás, a normából becsül.
+const CHICK_KG = 0.058; // naposkori átlagsúly
+function weeklyKpis(T, rot, today) {
+  if (!rot) return null; const end = Math.min(diffDays(today, rot.start_date), T.settings.rearing_days || 42); if (end < 1) return { weeks: [] };
+  const stalls = T.stalls.filter(x => x.rotation_id === rot.id), ids = new Set(stalls.map(x => x.id)), ents = T.entries.filter(e => ids.has(e.stall_id));
+  const placedM = stalls.reduce((a, x) => a + x.placed_male, 0), placedF = stalls.reduce((a, x) => a + x.placed_female, 0), placed = placedM + placedF;
+  const deadUpTo = (d, sex) => ents.filter(e => diffDays(e.date, rot.start_date) <= d).reduce((a, e) => a + (sex === 'M' ? e.dead_male : sex === 'F' ? e.dead_female : e.dead_male + e.dead_female), 0);
+  const g = growth(T, rot), wAt = (sex, day) => { const m = g.measured.filter(x => x.sex === sex && Math.abs(x.day - day) <= 3); if (!m.length) return null; return m.reduce((a, x) => a + x.avg_g, 0) / m.length / 1000; };
+  // napi takarmányfogyás silókból
+  const feedDay = new Map(); for (const si of T.silos) { const r = T.siloReadings.filter(x => x.silo_id === si.id).sort((a, b) => a.date < b.date ? -1 : 1);
+    for (let i = 1; i < r.length; i++) { const dd = diffDays(r[i].date, r[i - 1].date), c = r[i - 1].level_t + r[i].delivered_t - r[i].level_t; if (dd > 0 && c >= 0) for (let k = 0; k < dd; k++) { const dt = addDays(r[i - 1].date, k + 1); feedDay.set(dt, (feedDay.get(dt) || 0) + c / dd); } } }
+  const weeks = []; let cumFeed = 0, cumEst = false, prevW = CHICK_KG;
+  for (let w = 1; w <= Math.ceil(end / 7); w++) {
+    const a = (w - 1) * 7 + 1, b = Math.min(w * 7, end), aliveStart = placed - deadUpTo(a - 1), aliveEnd = placed - deadUpTo(b), avgAlive = (aliveStart + aliveEnd) / 2;
+    const dead = aliveStart - aliveEnd;
+    let feed = 0, est = false; for (let d = a; d <= b; d++) { const dt = addDays(rot.start_date, d); if (feedDay.has(dt)) feed += feedDay.get(dt); else { est = true; const am = placedM - deadUpTo(d, 'M'), af = placedF - deadUpTo(d, 'F'); feed += (am * targetFeedDay(T, 'M', d) + af * targetFeedDay(T, 'F', d)) / 1000; } }
+    cumFeed += feed; cumEst = cumEst || est;
+    let water = 0, wok = false; for (const st of stalls) { const rows = ents.filter(e => e.stall_id === st.id && e.water_meter != null).sort((x, y) => x.date < y.date ? -1 : 1);
+      const inW = rows.filter(e => { const d = diffDays(e.date, rot.start_date); return d >= a - 1 && d <= b; }); const u = meterSpan(inW, 'water_meter'); if (u != null) { water += u; wok = true; } }
+    const wm = wAt('M', w * 7), wf = wAt('F', w * 7), am = placedM - deadUpTo(b, 'M'), af = placedF - deadUpTo(b, 'F');
+    const wmix = wm != null && wf != null ? (wm * am + wf * af) / Math.max(1, am + af) : wm ?? wf;
+    const adg = wmix != null && b === w * 7 ? (wmix - prevW) / 7 * 1000 : null; if (wmix != null) prevW = wmix;
+    const gain = wmix != null ? aliveEnd * wmix - placed * CHICK_KG : null;
+    const gas = meterSpan(T.farm.filter(f => f.rotation_id === rot.id && (d => d >= a - 1 && d <= b)(diffDays(f.date, rot.start_date))), 'gas_meter');
+    weeks.push({ week: w, from_day: a, to_day: b, full: b === w * 7, alive: aliveEnd, dead, mort_pct: aliveStart ? dead / aliveStart * 100 : 0, cum_mort_pct: placed ? (placed - aliveEnd) / placed * 100 : 0,
+      w_male_g: wm != null ? wm * 1000 : null, w_female_g: wf != null ? wf * 1000 : null, w_mix_g: wmix != null ? wmix * 1000 : null, adg_g: adg,
+      feed_t: feed, feed_est: est, feed_kg_bird: avgAlive ? feed * 1000 / avgAlive : null, cum_feed_kg_bird: aliveEnd ? cumFeed * 1000 / ((placed + aliveEnd) / 2) : null,
+      fcr: gain && gain > 0 ? cumFeed * 1000 / gain : null, fcr_est: cumEst,
+      water_l_bird: wok && avgAlive ? water / avgAlive : null, water_feed: wok && feed ? water / (feed * 1000) : null, gas_m3: gas });
+  }
+  return { weeks, placed };
+}
+
 // ---------- rotációzáró összesítő ----------
 function meterSpan(rows, key) { const r = rows.filter(x => x[key] != null).sort((a, b) => a.date < b.date ? -1 : 1); let use = 0; for (let i = 1; i < r.length; i++) { const d = r[i][key] - r[i - 1][key]; if (d >= 0) use += d; } return r.length > 1 ? use : null; }
 function report(T, rotId, today) {
@@ -412,29 +447,37 @@ function report(T, rotId, today) {
     feed: { delivered_t: feedT || null, from_deliveries: !!feed_t, cost: feed_cost || null, kg_per_bird: feedT ? feedT * 1000 / ((s.placed + alive) / 2) : null, fcr: feedT && lw ? feedT * 1000 / (lw - s.placed * 0.058) : null, deliveries: fd.length },
     weight: { male_g: lastW.M ? lastW.M.avg_g : null, female_g: lastW.F ? lastW.F.avg_g : null, day: Math.max(lastW.M ? lastW.M.day : 0, lastW.F ? lastW.F.day : 0) || null, male_dev: lastW.M ? lastW.M.dev_pct : null, female_dev: lastW.F ? lastW.F.dev_pct : null },
     gas: { m3: gas, cost: gas != null && gp ? gas * gp : null, per_bird: gas != null && s.placed ? gas / s.placed : null },
-    vet: vet.map(v => ({ date: v.date, kind: v.kind, product: v.product, dose: v.dose, wd: v.wd })), generated: today };
+    vet: vet.map(v => ({ date: v.date, kind: v.kind, product: v.product, dose: v.dose, wd: v.wd })), weekly: (weeklyKpis(T, rot, today) || {}).weeks || [], generated: today };
 }
 // heti összefoglaló a vezetőknek (vasárnap este vagy hétfőn, aki először nyitja meg az appot)
-function weekSummary(T, today) {
+function weekSummary(T, today, owner) {
   const rot = activeRot(T); if (!rot) return null; const dash = dashboard(T, today, 20), day = dash.rotation.day, from = addDays(today, -6);
   const ids = new Set(T.stalls.filter(x => x.rotation_id === rot.id).map(x => x.id)), wk = T.entries.filter(e => ids.has(e.stall_id) && e.date >= from && e.date <= today);
-  const dead = wk.reduce((a, e) => a + e.dead_male + e.dead_female, 0), k = dash.kpi, lines = [];
-  lines.push(`${rot.name}, ${day}. nap. Ezen a héten ${fmt(dead)} db elhullás, göngyölt ${fmt(k.cum_pct, 2)}%${k.best && k.best.cum_pct != null ? ` (legjobb rotáció ezen a napon: ${fmt(k.best.cum_pct, 2)}%)` : ''}.`);
-  const g = growth(T, rot), lm = g.measured.filter(m => m.date >= from); if (lm.length) lines.push('Súly: ' + lm.map(m => `${m.stall} ${m.sex === 'M' ? 'bak' : 'tojó'} ${fmt(m.avg_g)} g (${m.dev_pct > 0 ? '+' : ''}${fmt(m.dev_pct, 1)}%)`).join(', ') + '.');
-  else if (day >= 7) lines.push('Ezen a héten nem volt súlymérés.');
-  const cl = wk.filter(e => climateAlerts(T, '', e, diffDays(e.date, rot.start_date)).length).length; if (cl) lines.push(`Klíma: ${cl} napon tért el a normától.`);
-  const plan = feedPlan(T, rot, today); if (plan.model_runout_date) lines.push(`Táp kb. ${hd(plan.model_runout_date).replace(/\.$/, '')}-ig elég.`); if (plan.next_phase) lines.push(`Fázisváltás: ${plan.next_phase.name}, ${hd(plan.next_phase_date)}`);
-  const wi = weighInfo(T, rot, today); if (wi.next_date) lines.push(`Következő súlymérés: ${hd(wi.next_date)}`);
-  const red = dash.alerts.filter(a => a.level === 'red').length; if (red) lines.push(`${red} sürgős riasztás van nyitva.`);
-  return { title: `📊 Heti összefoglaló · ${rot.name}`, text: lines.join(' ') };
+  const dead = wk.reduce((a, e) => a + e.dead_male + e.dead_female, 0), k = dash.kpi, L = [];
+  L.push(`${rot.name}, ${day}. nap.`);
+  L.push(`Elhullás a héten: ${fmt(dead)} db; összesen ${fmt(k.cum_pct, 2)}%${k.best && k.best.cum_pct != null ? ` (legjobb rotáció ezen a napon: ${fmt(k.best.cum_pct, 2)}%)` : ''}.`);
+  const ca = {}; for (const e of wk) { const n = e.dead_male + e.dead_female; for (const c of e.causes) ca[c] = (ca[c] || 0) + n / e.causes.length; }
+  const top = Object.entries(ca).sort((a, b) => b[1] - a[1]).slice(0, 2); if (top.length) L.push('Fő okok: ' + top.map(([c, n]) => `${(CAUSES.find(x => x[0] === c) || [, c])[1].toLowerCase()} (${fmt(n)})`).join(', ') + '.');
+  const wkk = weeklyKpis(T, rot, today), lw = wkk.weeks.filter(w => w.w_mix_g != null).slice(-1)[0], cw = wkk.weeks[wkk.weeks.length - 1];
+  if (lw) L.push(`Súly (${lw.week}. hét): ${fmt(lw.w_mix_g)} g${lw.w_male_g ? ` (bak ${fmt(lw.w_male_g)}, tojó ${fmt(lw.w_female_g || 0)})` : ''}${lw.adg_g ? `, napi gyarapodás ${fmt(lw.adg_g)} g` : ''}.`);
+  else if (day >= 7) L.push('Ezen a héten nem volt súlymérés.');
+  if (cw) L.push(`Takarmány a héten: ${fmt(cw.feed_t, 1)} t, ${fmt(cw.feed_kg_bird, 2)} kg/madár${cw.feed_est ? ' (részben becsült)' : ''}; eddig ${fmt(cw.cum_feed_kg_bird, 2)} kg/madár${lw && lw.fcr ? `, takarmányhasznosítás ${fmt(lw.fcr, 2)} kg/kg` : ''}.`);
+  if (cw && cw.water_l_bird != null) L.push(`Víz: ${fmt(cw.water_l_bird, 2)} l/madár a héten${cw.water_feed ? `, víz:takarmány ${fmt(cw.water_feed, 1)}` : ''}.`);
+  const cl = wk.filter(e => climateAlerts(T, '', e, diffDays(e.date, rot.start_date)).length).length; if (cl) L.push(`Klíma: ${cl} napon tért el a normától.`);
+  const vw = T.vet.filter(v => v.wd > 0 && addDays(v.to, v.wd) >= today); if (vw.length) L.push('Várakozási idő: ' + vw.map(v => `${v.product} ${hd(addDays(v.to, v.wd)).replace(/\.$/, '')}-ig`).join(', ') + '.');
+  const plan = feedPlan(T, rot, today); if (plan.model_runout_date) L.push(`Táp kb. ${hd(plan.model_runout_date).replace(/\.$/, '')}-ig elég.`); if (plan.next_phase) L.push(`Fázisváltás: ${plan.next_phase.name}, ${hd(plan.next_phase_date)}`);
+  const wi = weighInfo(T, rot, today); if (wi.next_date) L.push(`Következő súlymérés: ${hd(wi.next_date)}`);
+  const red = dash.alerts.filter(a => a.level === 'red').length; if (red) L.push(`${red} sürgős riasztás van nyitva.`);
+  if (owner) { const r = report(T, rot.id, today); const c = []; if (r.feed && r.feed.cost) c.push(`takarmány ${fmt(r.feed.cost / 1e6, 2)} M Ft (${fmt(r.feed.cost / Math.max(1, r.mortality.placed))} Ft/madár)`); if (r.gas && r.gas.cost) c.push(`gáz ${fmt(r.gas.cost / 1e3)} e Ft`); if (c.length) L.push('Költség eddig (csak tulaj): ' + c.join(', ') + '.'); }
+  return { title: `📊 Heti összesítő · ${rot.name}`, text: L.join(' '), lines: L };
 }
 async function pushWeekly() {
   if (!S.ready || !['owner', 'manager'].includes(roleOf(S.myId)) || S.noPush) return;
   try { const n = nowParts(), wd = (new Date(n.date + 'T00:00:00Z').getUTCDay() + 6) % 7; if (!(wd === 6 && n.hour >= 18) && wd !== 0) return;
     const sun = wd === 6 ? n.date : addDays(n.date, -1), k = 'week|' + sun; if (resolve().cur('alertsent').some(x => x.k === k)) return;
-    const T = tables(), sm = weekSummary(T, sun); if (!sm) return;
+    const T = tables(), smM = weekSummary(T, sun, false), smO = weekSummary(T, sun, true); if (!smM) return;
     await put('alertsent', k, {});
-    for (const [uid, p] of Object.entries(S.config.people || {})) if (p.active !== false && ['owner', 'manager'].includes(roleOf(uid))) await ntfy(p.topic, sm.title, sm.text, null, ['bar_chart']);
+    for (const [uid, p] of Object.entries(S.config.people || {})) if (p.active !== false && ['owner', 'manager'].includes(roleOf(uid))) { const sm = roleOf(uid) === 'owner' ? smO : smM; await ntfy(p.topic, sm.title, sm.lines.join('\n'), null, ['bar_chart']); }
   } catch (e) { console.warn(e); }
 }
 
@@ -578,10 +621,10 @@ async function api(path, opt = {}) {
   const R = (m, re) => method === m && re.test(p);
   if (R('GET', /^\/bootstrap$/)) { const rot = activeRot(T);
     return { me: me(), today: n.date, users: users(), rotation: rot, stalls: rot ? T.stalls.filter(s => s.rotation_id === rot.id).sort((a, b) => a.name.localeCompare(b.name, 'hu')) : [],
-      silos: T.silos.filter(s => s.active), settings: T.settings, phases: T.phases }; }
+      silos: T.silos.filter(s => s.active), settings: S.isOwner ? T.settings : { ...T.settings, gas_price: null }, phases: T.phases }; }
   if (R('GET', /^\/dashboard$/)) return cached('dash' + n.date + n.hour, () => dashboard(T, n.date, n.hour));
   if (R('GET', /^\/recommendations$/)) return { items: cached('rec' + n.date + n.hour, () => recommendations(T, n.date, n.hour)), ai: null };
-  if (R('GET', /^\/analysis$/)) { const rot = activeRot(T); const series = allSeries(T); return { rotations: series, avg_cum: baseline(series, null).avgCum, norms: mortNorms(T), growth: growth(T, rot), feed: feedPlan(T, rot, n.date), rotation: rot }; }
+  if (R('GET', /^\/analysis$/)) { const rot = activeRot(T); const series = allSeries(T); return { rotations: series, avg_cum: baseline(series, null).avgCum, norms: mortNorms(T), growth: growth(T, rot), feed: feedPlan(T, rot, n.date), weekly: rot ? weeklyKpis(T, rot, n.date).weeks : [], rotation: rot }; }
   if (R('GET', /^\/entries$/)) {
     const date = vDate(q.date || n.date), rot = activeRot(T);
     if (!rot) return { date, stalls: [], farm: null, weighings: [], silos: [] };
@@ -746,7 +789,7 @@ async function api(path, opt = {}) {
   if (method === 'PATCH' && seg[0] === 'silos') { needMgr(); const s = T.silos.find(x => x.id === seg[1]); if (!s) throw new ApiError(404, 'Nincs ilyen siló.');
     await put('silodef', s.id, { name: b.name != null ? vStr(b.name, 'Siló neve', 40, true) : s.name, cap: b.capacity_t != null ? vNum(b.capacity_t, 'Kapacitás', 1, 200, false) : s.capacity_t, active: b.active != null ? !!b.active : s.active }); return { ok: true }; }
   if (R('PUT', /^\/settings$/)) { needMgr(); const values = {};
-    for (const k of Object.keys(DEFAULT_SETTINGS)) if (b[k] != null) values[k] = vNum(b[k], k, 0, 1e6, false);
+    for (const k of Object.keys(DEFAULT_SETTINGS)) if (b[k] != null && (k !== 'gas_price' || S.isOwner)) values[k] = vNum(b[k], k, 0, 1e6, false);
     await put('settings', 'x', { values: { ...T.settings, ...values } }); return { ok: true }; }
   if (R('PUT', /^\/phases$/)) { needMgr(); if (!Array.isArray(b) || !b.length || b.length > 10) throw bad('1–10 fázis adható meg.');
     const list = b.map(x => ({ name: vStr(x.name, 'Fázis neve', 40, true), from_day: vInt(x.from_day, 'Kezdőnap', 1, 200), to_day: vInt(x.to_day, 'Utolsó nap', 1, 200) }));
@@ -765,10 +808,12 @@ async function api(path, opt = {}) {
     await put('vet', 'vt' + Date.now().toString(36), v); return { ok: true }; }
   if (method === 'DELETE' && seg[0] === 'vet') { needMgr(); if (!T.vet.some(x => x.id === seg[1])) throw new ApiError(404, 'Nincs ilyen bejegyzés.'); await put('vet', seg[1], { deleted: true }); return { ok: true }; }
   // takarmányszállítások
-  if (R('GET', /^\/feed-deliveries$/)) return [...T.feedDel].sort((a, b) => a.date < b.date ? 1 : -1).map(v => ({ ...v, user_name: nameOf(v.user_id), silo_name: (T.silos.find(x => x.id === v.silo) || {}).name || '', rot_name: (T.rotations.find(r => r.id === v.rotation_id) || {}).name || '' }));
+  if (R('GET', /^\/feed-deliveries$/)) return [...T.feedDel].sort((a, b) => a.date < b.date ? 1 : -1).map(v => ({ ...v, price: S.isOwner ? v.price : null, user_name: nameOf(v.user_id), silo_name: (T.silos.find(x => x.id === v.silo) || {}).name || '', rot_name: (T.rotations.find(r => r.id === v.rotation_id) || {}).name || '' }));
   if (R('POST', /^\/feed-deliveries$/)) { needMgr(); const rot = activeRot(T);
-    const v = { date: vDate(b.date), phase: vStr(b.phase, 'Fázis', 40), t: vNum(b.t, 'Mennyiség (t)', 0.01, 200, false), price: vNum(b.price, 'Ár (Ft/t)', 0, 1e7) || 0, doc: vStr(b.doc, 'Szállítólevél', 60), silo: vStr(b.silo, 'Siló', 80), rot: rot ? rot.id : null };
+    const v = { date: vDate(b.date), phase: vStr(b.phase, 'Fázis', 40), t: vNum(b.t, 'Mennyiség (t)', 0.01, 200, false), price: S.isOwner ? vNum(b.price, 'Ár (Ft/t)', 0, 1e7) || 0 : 0, doc: vStr(b.doc, 'Szállítólevél', 60), silo: vStr(b.silo, 'Siló', 80), rot: rot ? rot.id : null };
     await put('feeddel', 'fd' + Date.now().toString(36), v); return { ok: true }; }
+  if (method === 'PATCH' && seg[0] === 'feed-deliveries') { if (!S.isOwner) throw forbid('Az árat csak a tulaj adhatja meg.'); const f = T.feedDel.find(x => x.id === seg[1]); if (!f) throw new ApiError(404, 'Nincs ilyen szállítás.');
+    await put('feeddel', f.id, { date: f.date, phase: f.phase, t: f.t, price: vNum(b.price, 'Ár (Ft/t)', 0, 1e7) || 0, doc: f.doc, silo: f.silo, rot: f.rotation_id }); return { ok: true }; }
   if (method === 'DELETE' && seg[0] === 'feed-deliveries') { needMgr(); if (!T.feedDel.some(x => x.id === seg[1])) throw new ApiError(404, 'Nincs ilyen szállítás.'); await put('feeddel', seg[1], { deleted: true }); return { ok: true }; }
   // takarítás, fertőtlenítés
   if (R('GET', /^\/clean$/)) { const cyc = T.cleanCyc[T.cleanCyc.length - 1] || null; if (!cyc) return { cycle: null, steps: CLEAN_STEPS.map(([k, l]) => ({ key: k, label: l })) };
@@ -792,8 +837,9 @@ async function api(path, opt = {}) {
   if (method === 'DELETE' && seg[0] === 'photo') { const ph = T.photos.find(x => x.id === seg[1]); if (!ph) throw new ApiError(404, 'Nincs ilyen kép.'); if (ph.user_id !== S.myId && !isMgr()) throw forbid('Csak a saját képedet törölheted.');
     await put('photo', ph.id, { deleted: true }); return { ok: true }; }
   // összesítő
-  if (R('GET', /^\/report$/)) { const rot = q.rot || (activeRot(T) || {}).id; if (!rot) throw bad('Nincs rotáció.'); return report(T, rot, n.date); }
-  if (R('GET', /^\/week-summary$/)) return weekSummary(T, n.date);
+  if (R('GET', /^\/report$/)) { const rot = q.rot || (activeRot(T) || {}).id; if (!rot) throw bad('Nincs rotáció.'); const r = report(T, rot, n.date);
+    if (!S.isOwner) { if (r.feed) r.feed = { ...r.feed, cost: null }; if (r.gas) r.gas = { ...r.gas, cost: null }; } r.costs_visible = S.isOwner; return r; }
+  if (R('GET', /^\/week-summary$/)) { needMgr(); return weekSummary(T, n.date, S.isOwner); }
   throw new ApiError(404, 'Nincs ilyen művelet.');
 }
 // lezárt rotáció tömörítése, hogy a napi bejegyzések kitakarítása után is megmaradjon az összehasonlításhoz

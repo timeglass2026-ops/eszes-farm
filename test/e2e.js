@@ -3,7 +3,7 @@
 // Minden futáshoz új projektnevet adj a szervernek (pl. demo-eszes-2), így üres adatbázissal indul.
 const { chromium } = require('playwright');
 const PORT = process.argv[3] || '3200';
-const U = `http://localhost:${PORT}/?emu=1`;
+const U = `http://localhost:${PORT}/?emu=1&t=1`;
 const probs = [], pushes = []; const shots = process.argv[2];
 (async () => {
   const b = await chromium.launch();
@@ -45,7 +45,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
   await peter.goto(U + '#rog'); await peter.waitForSelector('form[data-stall]', { timeout: 10000 });
   const f = (await peter.$$('form[data-stall]'))[0];
   await (await f.$('[name=dead_male]')).fill('9'); await (await f.$('[name=dead_female]')).fill('6'); await (await f.$('[name=water_meter]')).fill('31000');
-  await (await f.$('button')).click(); if (!/Mentve/.test(await toast(peter))) probs.push('péter mentés');
+  await (await f.$('button')).click(); if (!/[Mm]entve/.test(await toast(peter))) probs.push('péter mentés');
   await peter.fill('#dt', '2026-11-25'); await peter.dispatchEvent('#dt', 'change'); await peter.waitForTimeout(800);
   if (!(await peter.$$('form[data-stall] input[disabled]')).length) probs.push('péter régi napra is írhat');
 
@@ -57,7 +57,7 @@ const probs = [], pushes = []; const shots = process.argv[2];
   if (!pushes.some(x => x.delay && /Istállóbejárás/.test(x.title))) probs.push('nincs időzített ébresztő');
 
   // 6. Péter: köszöntő, hangulat, pipálás
-  await peter.goto(`http://localhost:${PORT}/?emu=1`); await peter.waitForSelector('.hello', { timeout: 12000 });
+  await peter.goto(`http://localhost:${PORT}/?emu=1&t=1`); await peter.waitForSelector('.hello', { timeout: 12000 });
   const hello = await peter.textContent('#main');
   if (!/Péter!/.test(hello) || !/Istállóbejárás/.test(hello)) probs.push('péter köszöntő/feladat: ' + hello.slice(0, 200));
   await peter.click('.mood[data-m="4"]'); await peter.waitForTimeout(800); await shot(peter, 'b-koszonto');
