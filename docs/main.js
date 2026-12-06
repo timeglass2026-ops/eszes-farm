@@ -2,7 +2,19 @@
 import * as F from './vendor/firebase.js';
 import { firebaseConfig } from './firebase-config.js';
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(e => console.warn('sw', e));
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(e => console.warn('sw', e));
+
+// Automatikus frissítés: ha új verzió került fel, minden telefon magától újratölt
+// (amikor előveszik az appot, vagy félóránként), de gépelés közben nem.
+let loadedVer = null, pendingReload = false;
+const getVer = () => fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => j && j.v).catch(() => null);
+const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox'; };
+const doReload = () => { if (typing()) { pendingReload = true; return; } location.reload(); };
+async function checkVer() { const v = await getVer(); if (!v) return; if (loadedVer == null) { loadedVer = v; return; } if (v !== loadedVer) { navigator.serviceWorker?.getRegistration?.().then(r => r && r.update()).catch(() => {}); doReload(); } }
+checkVer();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVer(); else if (pendingReload) location.reload(); });
+document.addEventListener('focusout', () => { if (pendingReload) setTimeout(() => { if (!typing()) location.reload(); }, 1500); });
+setInterval(checkVer, 30 * 60e3);
 
 const app = document.getElementById('app');
 if (!firebaseConfig || !firebaseConfig.apiKey) {

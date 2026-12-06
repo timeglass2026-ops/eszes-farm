@@ -57,7 +57,7 @@ const NAV = [['ma', 'Ma'], ['rog', 'Rögzítés'], ['fel', 'Feladatok'], ['bea',
 function shell(inner) {
   const b = S.boot, r = b.rotation;
   const day = r ? Math.round((Date.parse(b.today) - Date.parse(r.start_date)) / 864e5) : null;
-  const navKey = ['naplo', 'beall'].includes(S.view) ? 'tob' : S.view;
+  const navKey = ['naplo', 'beall', 'vet', 'szall', 'fert', 'zaro'].includes(S.view) ? 'tob' : S.view;
   $('#app').innerHTML = `<header class="top"><div class="in"><img src="${MARK}" alt="">
     <div><div class="t">${r ? esc(r.name) + (day >= 0 ? ` · ${day}. életnap` : '') : 'Eszes Farm'}</div>
     <div class="s">${r ? `${b.stalls.length} istálló · ${num(b.stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0))} madár` : 'Nincs aktív rotáció'}</div></div>
@@ -74,7 +74,7 @@ async function route(keep) {
   if (v !== 'szia') S.first = false;
   if (S.pushOk === undefined) { try { S.pushOk = new URLSearchParams(location.search).has('emu') && !new URLSearchParams(location.search).has('gate') ? true : (await api('/push')).done; } catch { S.pushOk = true; } }
   if (!S.pushOk) { S.view = 'ert'; if (keep !== true) loading(); try { await vErt(); } catch (e) { shell(`<div class="empty">${esc(e.message)}</div>`); } return; }
-  S.view = ['szia', 'ma', 'rog', 'fel', 'bea', 'ele', 'tob', 'naplo', 'beall'].includes(v) ? v : 'ma';
+  S.view = ['szia', 'ma', 'rog', 'fel', 'bea', 'ele', 'tob', 'naplo', 'beall', 'vet', 'szall', 'fert', 'zaro'].includes(v) ? v : 'ma';
   if (S.view === 'naplo' && !isMgr()) S.view = 'tob';
   if (keep !== true) loading();
   S.dirty = false;
@@ -108,11 +108,14 @@ async function vMa() {
   ${medCard(meds, 'Ma ezt isszák')}
   ${d.farm && d.farm.medication ? `<div class="card"><b>Dolgozói megjegyzés az itatásról:</b> ${esc(d.farm.medication)}<div class="ro">Beírta: ${esc(d.farm.user_name || '–')}, ${huDate(d.farm.date)}</div></div>` : ''}
   <h3>Istállók ma</h3>
-  <div class="scroll"><table><thead><tr><th>Istálló</th><th class="n">Élő</th><th class="n">Elhullás</th><th class="n">Víz (l)</th><th>Rögzítette</th></tr></thead><tbody>
-  ${d.stalls.map(s => `<tr><td>${esc(s.name)}</td><td class="n">${num(s.alive)}</td><td class="n">${s.dead_today == null ? '–' : num(s.dead_today)}</td><td class="n">${s.water_today == null ? '–' : num(s.water_today)}</td><td>${s.entry ? esc(s.entry.user_name || '') : '<span class="muted">még nincs</span>'}</td></tr>`).join('')}
+  <div class="scroll"><table><thead><tr><th>Istálló</th><th class="n">Élő</th><th class="n">Elhullás</th><th class="n">Víz (l)</th><th class="n">°C / %</th><th>Rögzítette</th></tr></thead><tbody>
+  ${d.stalls.map(s => `<tr><td>${esc(s.name)}</td><td class="n">${num(s.alive)}</td><td class="n">${s.dead_today == null ? '–' : num(s.dead_today)}</td><td class="n">${s.water_today == null ? '–' : num(s.water_today)}</td><td class="n" style="white-space:nowrap">${climTxt(s.entry, s.temp_target)}</td><td>${s.entry ? esc(s.entry.user_name || '') : '<span class="muted">még nincs</span>'}</td></tr>`).join('')}
   </tbody></table></div>
+  ${d.stalls[0] && d.stalls[0].temp_target != null ? `<p class="muted" style="margin-top:4px">Célhőmérséklet ma: ${d.stalls[0].temp_target} °C, páratartalom 50–70% (Aviagen).</p>` : ''}
+  <div id="pht"></div>
   ${d.silos.length ? `<h3>Siló és gáz</h3>${siloBars(d.silos)}${d.gas ? gasBar(d.gas) : ''}` : ''}`);
   installBox($('#instm'), false);
+  photoStrip($('#pht'), d.today, 'Mai fotók');
 }
 function siloBars(silos) {
   return silos.map(s => { const pct = s.level_t != null ? Math.min(100, s.level_t / s.capacity_t * 100) : 0; const low = s.days_left != null && s.days_left < 4;
@@ -120,6 +123,23 @@ function siloBars(silos) {
 }
 function gasBar(g) { const low = g.days_left != null && g.days_left < 5;
   return `<div class="silo"><div class="r"><span>Gáztartály: ${num(g.pct)}%</span><b style="${low ? 'color:var(--red)' : ''}">${g.days_left == null ? '' : 'kb. ' + num(g.days_left, 1) + ' nap'}</b></div><div class="bar"><i style="width:${Math.min(100, g.pct)}%;background:${low ? 'var(--red)' : 'var(--straw)'}"></i></div></div>`; }
+
+function climTxt(e, tg) { if (!e) return '–'; const t = [e.temp_am, e.temp_pm].filter(v => v != null); if (!t.length && e.hum == null) return '–';
+  const bad = tg != null && t.some(v => Math.abs(v - tg) >= (S.boot.settings.temp_warn || 3));
+  return `<span style="${bad ? 'color:var(--red);font-weight:600' : ''}">${t.map(v => num(v, 1)).join(' / ') || '–'}°</span>${e.hum != null ? ' · ' + num(e.hum) + '%' : ''}`; }
+// fotók: kis képek, megnyitáskor teljes méret
+async function photoStrip(el, date, title) { if (!el) return; let list; try { list = await api('/photos' + (date ? '?date=' + date : '')); } catch { return; }
+  if (!list.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<h3>${esc(title)}</h3><div class="phs">${list.map(p => `<button type="button" class="ph" data-ph="${esc(p.id)}" aria-label="Fotó megnyitása"><span class="phi">📷</span><small>${esc(p.stall_name || '')}${p.note ? ' · ' + esc(p.note) : ''}<br>${esc(p.user_name)}, ${esc(hm(p.ts))}</small></button>`).join('')}</div>`;
+  el.querySelectorAll('[data-ph]').forEach(async b => { try { const r = await api('/photo/' + b.dataset.ph); if (r.img) b.querySelector('.phi').outerHTML = `<img class="phi" src="${r.img}" alt="">`; } catch { /* nincs kép */ } b.onclick = () => openPhoto(b.dataset.ph, list.find(x => x.id === b.dataset.ph)); });
+}
+async function openPhoto(id, meta) { const r = await api('/photo/' + id).catch(() => ({})); if (!r.img) return toast('A kép nem tölthető be.', true);
+  const d = document.createElement('div'); d.className = 'lb'; d.innerHTML = `<img src="${r.img}" alt=""><div class="muted">${esc(meta.stall_name || '')} · ${esc(meta.note || '')} · ${esc(meta.user_name)}</div>${meta.user_id === S.boot.me.id || isMgr() ? '<button class="btn sec small" id="phdel">Törlés</button>' : ''}<button class="btn small" id="phx">Bezár</button>`;
+  document.body.appendChild(d); d.querySelector('#phx').onclick = () => d.remove(); d.onclick = e => { if (e.target === d) d.remove(); };
+  const del = d.querySelector('#phdel'); if (del) del.onclick = async () => { try { await api('/photo/' + id, { method: 'DELETE' }); d.remove(); toast('Fotó törölve'); route(true); } catch (e) { toast(e.message, true); } }; }
+// kép kicsinyítése, hogy beférjen az ingyenes adatbázisba (kb. 100–300 kB)
+function shrink(file) { return new Promise((ok, no) => { const im = new Image(), u = URL.createObjectURL(file); im.onload = () => { let w = im.naturalWidth, h = im.naturalHeight; const m = 1280, k = Math.min(1, m / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
+  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(im, 0, 0, w, h); URL.revokeObjectURL(u); let q = .7, out = c.toDataURL('image/jpeg', q); while (out.length > 600000 && q > .3) { q -= .1; out = c.toDataURL('image/jpeg', q); } ok(out); }; im.onerror = () => no(new Error('A képet nem sikerült beolvasni.')); im.src = u; }); }
 
 // ---------- Köszöntő, hangulat ----------
 const MOODS = [[5, '😄', 'Remekül'], [4, '🙂', 'Jól'], [3, '😐', 'Átlagosan'], [2, '😕', 'Fáradtan'], [1, '😣', 'Rosszul']];
@@ -254,8 +274,15 @@ async function vRog() {
     <label class="f">Elhullás, bak<input name="dead_male" type="number" inputmode="numeric" min="0" value="${s.dead_male ?? ''}" ${dis(c)}></label>
     <label class="f">Elhullás, tojó<input name="dead_female" type="number" inputmode="numeric" min="0" value="${s.dead_female ?? ''}" ${dis(c)}></label>
     <label class="f">Vízóra állás (l)<input name="water_meter" type="number" inputmode="decimal" min="0" step="any" value="${s.water_meter ?? ''}" ${dis(c)}></label>
-    <label class="f">Megjegyzés<input name="note" maxlength="500" value="${esc(s.note || '')}" ${dis(c)}></label></div>
-    ${c ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(c)}</form>`; }).join('')}
+    <label class="f">Megjegyzés<input name="note" maxlength="500" value="${esc(s.note || '')}" ${dis(c)}></label>
+    <label class="f">Hőmérséklet reggel (°C)<input name="temp_am" type="number" inputmode="decimal" step="0.1" value="${s.temp_am ?? ''}" ${dis(c)}></label>
+    <label class="f">Hőmérséklet este (°C)<input name="temp_pm" type="number" inputmode="decimal" step="0.1" value="${s.temp_pm ?? ''}" ${dis(c)}></label>
+    <label class="f">Éjszakai minimum (°C)<input name="temp_min" type="number" inputmode="decimal" step="0.1" value="${s.temp_min ?? ''}" ${dis(c)}></label>
+    <label class="f">Páratartalom (%)<input name="hum" type="number" inputmode="decimal" min="0" max="100" value="${s.hum ?? ''}" ${dis(c)}></label></div>
+    ${d.temp_target != null ? `<p class="muted" style="margin:6px 0 0;font-size:13px">Cél ezen a napon: ${d.temp_target} °C, páratartalom 50–70%.</p>` : ''}
+    <div class="f" style="margin-top:8px">Elhullás oka (ha volt, több is jelölhető)<div class="chips">${d.causes.map(([k, l]) => `<label class="chip"><input type="checkbox" name="ca" value="${k}" ${(s.causes || []).includes(k) ? 'checked' : ''} ${dis(c)}><span>${esc(l)}</span></label>`).join('')}</div></div>
+    ${c ? `<div class="row" style="gap:8px;margin-top:10px"><button class="btn small">Mentés</button><label class="btn sec small" style="cursor:pointer">📷 Fotó<input type="file" accept="image/*" capture="environment" data-phs="${esc(s.id)}" hidden></label></div>` : roNote(c)}</form>`; }).join('')}
+  <div id="phr"></div>
   ${!worker && d.stalls.length > 1 ? `<details class="box" ${d.moves.length ? '' : 'open'}><summary><b>Áthordás istállók között</b></summary>
     ${d.moves.map(m => `<div class="row log"><div class="grow">${huDate(m.date)}: <b>${esc(m.from_name)} → ${esc(m.to_name)}</b> <span class="muted">${num(m.m)} bak, ${num(m.f)} tojó · ${esc(m.user_name)}</span></div><button type="button" class="btn sec small" data-mvdel="${m.id}">Törlés</button></div>`).join('')}
     <form id="mv" style="margin-top:8px"><div class="fields">
@@ -286,7 +313,12 @@ async function vRog() {
     catch (e) { toast(e.message, true); if (b) b.disabled = false; }
   };
   document.querySelectorAll('form[data-stall]').forEach(f => f.onsubmit = e => { e.preventDefault();
-    send(f, `/entries/${f.dataset.stall}/${date}`, 'PUT', { dead_male: val(f, 'dead_male') || 0, dead_female: val(f, 'dead_female') || 0, water_meter: val(f, 'water_meter'), note: val(f, 'note') }); });
+    send(f, `/entries/${f.dataset.stall}/${date}`, 'PUT', { dead_male: val(f, 'dead_male') || 0, dead_female: val(f, 'dead_female') || 0, water_meter: val(f, 'water_meter'), note: val(f, 'note'),
+      temp_am: val(f, 'temp_am'), temp_pm: val(f, 'temp_pm'), temp_min: val(f, 'temp_min'), hum: val(f, 'hum'), causes: [...f.querySelectorAll('[name=ca]:checked')].map(x => x.value) }); });
+  photoStrip($('#phr'), date, 'Fotók ezen a napon');
+  document.querySelectorAll('[data-phs]').forEach(inp => inp.onchange = async () => { const file = inp.files[0]; if (!file) return;
+    try { toast('Kép feltöltése…'); const data = await shrink(file); await api('/photos', { method: 'POST', body: { data, date, stall: inp.dataset.phs, note: inp.closest('form').elements.note.value } }); toast('Fotó mentve'); route(true); }
+    catch (e) { toast(e.message, true); } });
   const md = $('#md'); if (md) md.onsubmit = e => { e.preventDefault(); send(md, '/meds', 'POST', { name: val(md, 'name'), dose: val(md, 'dose'), from: val(md, 'from'), to: val(md, 'to'), note: val(md, 'note') }); };
   document.querySelectorAll('[data-meddel]').forEach(b => b.onclick = async () => { try { await api('/meds/' + b.dataset.meddel, { method: 'DELETE' }); toast('Kiírás törölve'); route(); } catch (e) { toast(e.message, true); } });
   const mv = $('#mv'); if (mv) mv.onsubmit = e => { e.preventDefault(); send(mv, '/moves', 'POST', { date, from: val(mv, 'from'), to: val(mv, 'to'), m: val(mv, 'm') || 0, f: val(mv, 'f') || 0 }); };
@@ -488,6 +520,8 @@ async function vEle() {
 async function vTob() {
   const me = S.boot.me;
   shell(`<h2>Több</h2>
+  ${[['zaro', 'Rotáció összesítő', 'Elhullás, okok, súly, takarmány, víz, gáz, klíma egy oldalon. Nyomtatható.'], ['vet', 'Állatorvosi napló', 'Kezelések, vakcinák, boncolás, várakozási idők.'], ['szall', 'Takarmányszállítások', 'Szállítólevelek, mennyiség, ár, költség.'], ['fert', 'Takarítás, fertőtlenítés', 'Pipálható lista két rotáció között.']]
+    .map(([h, t, d]) => `<a class="box" href="#${h}" style="display:block;color:inherit;text-decoration:none"><b>${t}</b><div class="muted">${d}</div></a>`).join('')}
   ${isMgr() ? '<a class="box" href="#naplo" style="display:block;color:inherit;text-decoration:none"><b>Napló</b><div class="muted">Ki, mit, mikor írt be vagy javított.</div></a>' : ''}
   <a class="box" href="#beall" style="display:block;color:inherit;text-decoration:none"><b>${isMgr() ? 'Beállítások' : 'Profilom'}</b><div class="muted">${isMgr() ? 'Dolgozók és szerepkörök, rotációk, silók, riasztási határok, takarmányfázisok, célgörbe.' : 'Ki vagy a rendszerben, és ki a telep többi dolgozója.'}</div></a>
   <div class="card"><b>${esc(me.name)}</b> · ${ROLE[me.role]}<div class="muted">Minden beírásod a neveddel és az idővel együtt kerül a naplóba.</div></div>
@@ -541,7 +575,7 @@ async function vBeall() {
   const mg = isMgr();
   const [users, rots, std] = mg ? await Promise.all([api('/users'), api('/rotations'), api('/growth-standard')]) : [[], [], []];
   const st = S.boot.settings, ph = S.boot.phases;
-  const SET = [['leave_days', 'Szabadság: éves keret (nap, alapértelmezés)', 1], ['feed_w14_kg', 'Indító 1 (1–4. hét), kg/madár', .01], ['feed_w56_kg', 'Indító 2 (5–6. hét), kg/madár', .01], ['water_per_feed', 'Víz: a takarmány hányszorosa (l/kg)', .1], ['water_dev_pct', 'Víz eltérés (%)', 1], ['gas_dev_pct', 'Gáz eltérés (%)', 1], ['growth_dev_pct', 'Célsúlytól eltérés (%)', 1], ['feed_lead_days', 'Táp szállítási idő (nap)', 1], ['gas_lead_days', 'Gáz szállítási idő (nap)', 1], ['rearing_days', 'Előnevelés hossza (nap)', 1]];
+  const SET = [['leave_days', 'Szabadság: éves keret (nap, alapértelmezés)', 1], ['feed_w14_kg', 'Indító 1 (1–4. hét), kg/madár', .01], ['feed_w56_kg', 'Indító 2 (5–6. hét), kg/madár', .01], ['water_per_feed', 'Víz: a takarmány hányszorosa (l/kg)', .1], ['water_dev_pct', 'Víz eltérés (%)', 1], ['gas_dev_pct', 'Gáz eltérés (%)', 1], ['growth_dev_pct', 'Célsúlytól eltérés (%)', 1], ['feed_lead_days', 'Táp szállítási idő (nap)', 1], ['gas_lead_days', 'Gáz szállítási idő (nap)', 1], ['rearing_days', 'Előnevelés hossza (nap)', 1], ['brood_whole', 'Egész ólas fűtés (1 = igen, 0 = hagyományos körös)', 1], ['temp_warn', 'Hőmérséklet eltérés, figyelmeztetés (°C)', .5], ['temp_red', 'Hőmérséklet eltérés, riasztás (°C)', .5], ['gas_price', 'Gáz ára (Ft/m³, a költséghez)', 1]];
   const people = mg ? users : S.boot.users;
   const owner = me.role === 'owner';
   shell(`<h2>${mg ? 'Beállítások' : 'Profilom'}</h2>
@@ -613,7 +647,91 @@ async function vBeall() {
 }
 const phaseRow = p => `<div class="fields" style="margin-top:6px"><label class="f">Fázis<input name="pn" value="${esc(p.name)}" maxlength="40"></label><label class="f">Első nap<input name="pa" type="number" min="1" value="${p.from_day}"></label><label class="f">Utolsó nap<input name="pb" type="number" min="1" value="${p.to_day}"></label></div>`;
 
-const VIEWS = { ert: vErt, szia: vSzia, ma: vMa, rog: vRog, fel: vFel, bea: vBea, ele: vEle, tob: vTob, naplo: vNaplo, beall: vBeall };
+// ---------- Állatorvosi napló ----------
+const VETK = { kezeles: 'Kezelés', vakcina: 'Vakcina', boncolas: 'Boncolás', latogatas: 'Állatorvosi látogatás', egyeb: 'Egyéb' };
+async function vVet() {
+  const list = await api('/vet'), today = S.boot.today, mg = isMgr();
+  shell(`<h2>Állatorvosi napló</h2>
+  ${mg ? `<form class="box" id="vf"><h4>Új bejegyzés</h4><div class="fields">
+    <label class="f">Típus<select name="kind">${Object.entries(VETK).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+    <label class="f">Készítmény / lelet<input name="product" maxlength="120" placeholder="pl. Amoxicillin, vagy boncolási lelet"></label>
+    <label class="f">Első nap<input name="date" type="date" required value="${today}"></label><label class="f">Utolsó nap<input name="to" type="date" value="${today}"></label>
+    <label class="f">Adag<input name="dose" maxlength="120" placeholder="pl. 1 g / 1 l víz"></label><label class="f">Várakozási idő (nap)<input name="wd" type="number" min="0" inputmode="numeric" placeholder="0"></label>
+    <label class="f">Állatorvos<input name="vet" maxlength="80"></label><label class="f" style="grid-column:1/-1">Megjegyzés<input name="note" maxlength="600" placeholder="pl. diagnózis, mit javasolt"></label></div>
+    <p class="muted" style="margin:6px 0 0">A várakozási idő az utolsó kezelési naptól számít. Amíg tart, a Ma oldalon figyelmeztetés látszik.</p>
+    <button class="btn small" style="margin-top:10px">Mentés</button></form>` : ''}
+  ${list.length ? list.map(v => `<div class="box"><h4>${esc(VETK[v.kind] || v.kind)}${v.product ? ': ' + esc(v.product) : ''}<small>${huDate(v.date)}${v.to !== v.date ? ' – ' + huDate(v.to) : ''}</small></h4>
+    <div class="muted">${[v.dose && 'Adag: ' + esc(v.dose), v.wd ? `Várakozási idő: ${v.wd} nap, ${huDate(v.end)}-ig${v.end >= today ? ' <b style="color:var(--red)">(még tart)</b>' : ''}` : '', v.vet && 'Állatorvos: ' + esc(v.vet), v.rot_name && 'Rotáció: ' + esc(v.rot_name)].filter(Boolean).join(' · ')}</div>
+    ${v.note ? `<div style="margin-top:4px">${esc(v.note)}</div>` : ''}<div class="ro">Beírta: ${esc(v.user_name)}</div>${mg ? `<button class="btn sec small" data-vdel="${esc(v.id)}" style="margin-top:6px">Törlés</button>` : ''}</div>`).join('') : '<div class="empty">Még nincs bejegyzés.</div>'}`);
+  const f = $('#vf'); if (f) f.onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(f)); try { await api('/vet', { method: 'POST', body: b }); toast('Mentve'); route(); } catch (er) { toast(er.message, true); } };
+  document.querySelectorAll('[data-vdel]').forEach(b => b.onclick = async () => { try { await api('/vet/' + b.dataset.vdel, { method: 'DELETE' }); toast('Törölve'); route(); } catch (e) { toast(e.message, true); } });
+}
+// ---------- Takarmányszállítások ----------
+async function vSzall() {
+  const list = await api('/feed-deliveries'), mg = isMgr(), ph = S.boot.phases, rid = S.boot.rotation && S.boot.rotation.id;
+  const cur = list.filter(x => x.rotation_id === rid), sumT = cur.reduce((a, x) => a + x.t, 0), sumF = cur.reduce((a, x) => a + x.t * x.price, 0);
+  shell(`<h2>Takarmányszállítások</h2>
+  ${rid ? `<div class="kpis"><div class="kpi"><div class="l">Ebben a rotációban</div><div class="v">${num(sumT, 1)} t</div><div class="d">${cur.length} szállítás</div></div><div class="kpi"><div class="l">Költség</div><div class="v">${sumF ? num(sumF / 1e6, 2) + ' M Ft' : '–'}</div><div class="d">${sumF && S.boot.rotation ? num(sumF / Math.max(1, S.boot.stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0))) + ' Ft/madár' : 'add meg az árat'}</div></div></div>` : ''}
+  ${mg ? `<form class="box" id="ff"><h4>Új szállítás</h4><div class="fields">
+    <label class="f">Nap<input name="date" type="date" required value="${S.boot.today}"></label>
+    <label class="f">Fázis<select name="phase">${ph.map(p => `<option>${esc(p.name)}</option>`).join('')}<option value="">egyéb</option></select></label>
+    <label class="f">Mennyiség (t)<input name="t" type="number" step="any" min="0.01" required inputmode="decimal"></label><label class="f">Ár (Ft/t)<input name="price" type="number" step="any" min="0" inputmode="decimal"></label>
+    <label class="f">Siló<select name="silo"><option value="">–</option>${S.boot.silos.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label><label class="f">Szállítólevél száma<input name="doc" maxlength="60"></label></div>
+    <p class="muted" style="margin:6px 0 0">A silókészletet a Rögzítésnél továbbra is írjátok be, abból számolja az app a fogyást.</p>
+    <button class="btn small" style="margin-top:10px">Mentés</button></form>` : ''}
+  ${list.length ? `<div class="scroll"><table><thead><tr><th>Nap</th><th>Fázis</th><th class="n">t</th><th class="n hs">Ft/t</th><th class="n">Ft</th><th class="hs">Szállítólevél</th>${mg ? '<th></th>' : ''}</tr></thead><tbody>
+    ${list.map(x => `<tr><td>${huDate(x.date)}</td><td>${esc(x.phase)}</td><td class="n">${num(x.t, 2)}</td><td class="n hs">${x.price ? num(x.price) : '–'}</td><td class="n">${x.price ? num(x.t * x.price) : '–'}</td><td class="hs">${esc(x.doc)}${x.silo_name ? ' · ' + esc(x.silo_name) : ''}</td>${mg ? `<td><button class="btn sec small" data-fdel="${esc(x.id)}">×</button></td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">Még nincs szállítás rögzítve.</div>'}`);
+  const f = $('#ff'); if (f) f.onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(f)); try { await api('/feed-deliveries', { method: 'POST', body: b }); toast('Mentve'); route(); } catch (er) { toast(er.message, true); } };
+  document.querySelectorAll('[data-fdel]').forEach(b => b.onclick = async () => { try { await api('/feed-deliveries/' + b.dataset.fdel, { method: 'DELETE' }); toast('Törölve'); route(); } catch (e) { toast(e.message, true); } });
+}
+// ---------- Takarítás, fertőtlenítés ----------
+async function vFert() {
+  const c = await api('/clean'), mg = isMgr();
+  shell(`<h2>Takarítás, fertőtlenítés</h2>
+  <p class="muted">Két rotáció között. A lépések az Aviagen pulyka tartási útmutató szerint: a takarítás, a mosás és a fertőtlenítés három külön lépés.</p>
+  ${c.cycle ? `<div class="card"><b>Takarítás ${huDate(c.cycle.start)}</b> · ${c.done}/${c.steps.length} kész${c.cycle.note ? `<div class="muted">${esc(c.cycle.note)}</div>` : ''}<div class="bar" style="margin-top:6px"><i style="width:${c.done / c.steps.length * 100}%;background:var(--straw)"></i></div></div>
+    ${c.steps.map((x, i) => `<div class="task ${x.done ? 'done' : ''}"><input type="checkbox" data-ck="${x.key}" ${x.done ? 'checked' : ''} aria-label="Kész"><div class="grow"><div class="t">${i + 1}. ${esc(x.label)}</div><div class="s">${x.done ? `${esc(x.user_name)}, ${new Date(x.at).toLocaleString('hu-HU', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Budapest' })}` : ''}${x.note ? ' · ' + esc(x.note) : ''}</div>
+      ${x.key === 'fert' || x.key === 'minta' ? `<input class="small" data-cn="${x.key}" placeholder="${x.key === 'fert' ? 'szer neve, töménység' : 'minta eredménye'}" value="${esc(x.note)}" maxlength="200" style="margin-top:4px;width:100%">` : ''}</div></div>`).join('')}`
+  : '<div class="empty">Még nincs takarítás indítva.</div>'}
+  ${mg ? `<form class="box" id="cf" style="margin-top:14px"><h4>Új takarítás indítása</h4><div class="fields"><label class="f">Kezdés<input name="start" type="date" value="${S.boot.today}"></label><label class="f">Megjegyzés<input name="note" maxlength="200" placeholder="pl. teljes alomcsere"></label></div><button class="btn small" style="margin-top:10px">Indítás</button></form>` : ''}
+  ${c.history && c.history.length ? `<h3>Korábbiak</h3>${c.history.map(h => `<div class="row log"><span>${huDate(h.start)}</span><span class="muted">${h.done}/${c.steps.length} lépés</span></div>`).join('')}` : ''}`);
+  const save = (k, done, note) => api(`/clean/${c.cycle.id}/${k}`, { method: 'PUT', body: { done, note } });
+  document.querySelectorAll('[data-ck]').forEach(b => b.onchange = async () => { const n = $(`[data-cn="${b.dataset.ck}"]`); try { await save(b.dataset.ck, b.checked, n ? n.value : ''); toast(b.checked ? 'Kész' : 'Visszavonva'); route(true); } catch (e) { toast(e.message, true); b.checked = !b.checked; } });
+  document.querySelectorAll('[data-cn]').forEach(n => n.onchange = async () => { const b = $(`[data-ck="${n.dataset.cn}"]`); try { await save(n.dataset.cn, b.checked, n.value); toast('Mentve'); } catch (e) { toast(e.message, true); } });
+  const f = $('#cf'); if (f) f.onsubmit = async e => { e.preventDefault(); try { await api('/clean', { method: 'POST', body: Object.fromEntries(new FormData(f)) }); toast('Takarítás elindítva'); route(); } catch (er) { toast(er.message, true); } };
+}
+// ---------- Rotáció összesítő ----------
+async function vZaro() {
+  const rots = await api('/rotations'), sel = S.zrot || (rots.find(r => r.active) || rots[0] || {}).id;
+  if (!sel) return shell('<h2>Rotáció összesítő</h2><div class="empty">Még nincs rotáció.</div>');
+  const [r, wk] = await Promise.all([api('/report?rot=' + encodeURIComponent(sel)), api('/week-summary')]);
+  const m = r.mortality, kv = (l, v, d) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="d">${d || ''}</div></div>`, pct = v => v == null ? '–' : num(v, 2) + '%';
+  const ft = r.feed || {}, wt = r.weight || {}, gs = r.gas || {}, cl = r.climate || {};
+  shell(`<h2 class="noprint">Rotáció összesítő</h2>
+  <label class="f noprint">Rotáció<select id="zr">${rots.map(x => `<option value="${esc(x.id)}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}${x.active ? ' (most)' : ''}</option>`).join('')}</select></label>
+  ${wk && r.active ? `<div class="card noprint" style="margin-top:10px"><b>${esc(wk.title)}</b><div class="muted" style="margin-top:4px">${esc(wk.text)}</div></div>` : ''}
+  <div class="rep"><h2 style="margin-top:14px">${esc(r.name)} <small class="muted" style="font-size:15px">betelepítés ${huDate(r.start_date)} · ${m.days} nap${r.active ? ' · folyamatban' : ''}</small></h2>
+  <h3>Elhullás</h3><div class="kpis">${kv('Összesen', pct(m.pct), `${num(m.dead)} db / ${num(m.placed)}`)}${kv('Bak', pct(m.pct_male), num(m.dead_male) + ' db')}${kv('Tojó', pct(m.pct_female), num(m.dead_female) + ' db')}
+    ${kv('Legjobb rotáció', m.best ? pct(r.active ? m.best.at_day : m.best.pct) : '–', m.best ? esc(m.best.name) + (r.active ? ', ezen a napon' : '') : '')}</div>
+  ${m.avg_final != null && !r.active ? `<p class="muted">A lezárt rotációk átlaga ${pct(m.avg_final)}.</p>` : ''}
+  ${r.causes && r.causes.length ? `<h3>Elhullás oka</h3><div class="scroll"><table><tbody>${r.causes.sort((a, b) => b.n - a.n).map(c => `<tr><td>${esc(c.label)}</td><td class="n">${num(c.n)} db</td><td class="n">${num(c.n / Math.max(1, m.dead) * 100)}%</td></tr>`).join('')}${r.causes_unmarked ? `<tr><td class="muted">nincs jelölve</td><td class="n">${num(r.causes_unmarked)} db</td><td></td></tr>` : ''}</tbody></table></div>` : ''}
+  ${r.feed ? `<h3>Takarmány, súly, víz, gáz</h3><div class="kpis">
+    ${kv('Takarmány', ft.delivered_t ? num(ft.delivered_t, 1) + ' t' : '–', ft.kg_per_bird ? num(ft.kg_per_bird, 2) + ' kg/madár' + (ft.from_deliveries ? '' : ' (silóból)') : 'szállítás nincs rögzítve')}
+    ${kv('Takarmányköltség', ft.cost ? num(ft.cost / 1e6, 2) + ' M Ft' : '–', ft.cost && m.placed ? num(ft.cost / m.placed) + ' Ft/madár' : '')}
+    ${kv('Utolsó súly', wt.male_g ? `${num(wt.male_g)} / ${num(wt.female_g)} g` : '–', wt.day ? `bak / tojó, ${wt.day}. nap${wt.male_dev != null ? `, ${wt.male_dev > 0 ? '+' : ''}${num(wt.male_dev, 1)}% / ${wt.female_dev > 0 ? '+' : ''}${num(wt.female_dev, 1)}%` : ''}` : '')}
+    ${kv('Takarmányértékesítés', ft.fcr ? num(ft.fcr, 2) : '–', ft.fcr ? 'kg takarmány / kg súlygyarapodás (becsült)' : 'súlymérés és takarmány kell')}
+    ${kv('Víz', r.water_l != null ? num(r.water_l / 1000, 1) + ' m³' : '–', r.water_per_bird ? num(r.water_per_bird, 1) + ' l/madár' : '')}
+    ${kv('Gáz', gs.m3 != null ? num(gs.m3) + ' m³' : '–', gs.cost ? num(gs.cost / 1e3) + ' e Ft · ' + num(gs.cost / m.placed, 1) + ' Ft/madár' : gs.per_bird ? num(gs.per_bird, 3) + ' m³/madár' : 'gázóra kell')}</div>
+  <h3>Klíma</h3><p>${cl.readings ? `${cl.readings} hőmérséklet-leolvasás, átlagosan ${cl.avg_dev > 0 ? '+' : ''}${num(cl.avg_dev, 1)} °C a célhoz képest. ${cl.cold} alkalommal hideg, ${cl.hot} alkalommal meleg volt.${cl.hum_avg != null ? ` Átlagos páratartalom ${num(cl.hum_avg)}%.` : ''}` : 'Nincs rögzített hőmérséklet.'}</p>
+  <h3>Állatorvosi bejegyzések</h3>${r.vet && r.vet.length ? `<div class="scroll"><table><tbody>${r.vet.map(v => `<tr><td>${huDate(v.date)}</td><td>${esc(VETK[v.kind] || v.kind)}</td><td>${esc(v.product)}</td><td>${esc(v.dose)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nincs.</p>'}`
+  : `<p class="muted">${r.excel ? 'Az Excelből betöltött rotációnál csak az elhullás ismert.' : 'Ennél a rotációnál csak az elhullás maradt meg.'}</p>`}
+  <p class="muted" style="margin-top:14px">Eszes Farm · készült ${huDate(S.boot.today)}</p></div>
+  <button class="btn w noprint" id="zp" style="margin-top:12px">Nyomtatás / PDF mentése</button>`);
+  $('#zr').onchange = e => { S.zrot = e.target.value; route(); };
+  $('#zp').onclick = () => window.print();
+}
+
+const VIEWS = { ert: vErt, szia: vSzia, ma: vMa, rog: vRog, fel: vFel, bea: vBea, ele: vEle, tob: vTob, naplo: vNaplo, beall: vBeall, vet: vVet, szall: vSzall, fert: vFert, zaro: vZaro };
 async function refreshBoot() { S.boot = await api('/bootstrap'); }
 // a közös adatbázis minden változásakor újrarajzol, de nem írja felül a félig kitöltött űrlapot
 let reT, routed = false;
