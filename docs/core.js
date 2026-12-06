@@ -33,8 +33,8 @@ const CFG_WK = 999999;            // az állandó dokumentum „hete”, hogy ug
 const weekNo = (ms = Date.now()) => Math.floor(ms / DAY / 7);
 const EMAIL_DOMAIN = '@eszes-farm.app';
 const NTFY = 'https://ntfy.sh/';
-const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'move', 'pushok', 'leave', 'leaveok', 'vet', 'feeddel', 'cleancyc', 'cleanck'];
-const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move', 'med', 'leaveok', 'vet', 'feeddel', 'cleancyc'];
+const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'move', 'pushok', 'leave', 'leaveok', 'vet', 'feeddel', 'cleancyc', 'cleanck', 'crew', 'ship'];
+const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move', 'med', 'leaveok', 'vet', 'feeddel', 'cleancyc', 'crew', 'ship'];
 // elhullási riasztás: életkor-sávok, a határokat a korábbi rotációk adataiból számolja
 const MORT_BANDS = [[1, 3], [4, 7], [8, 14], [15, 21], [22, 28], [29, 35], [36, 999]];
 const MORT_MIN = 3; // ennél kevesebb elhullásra nem riaszt
@@ -149,7 +149,10 @@ function tables() {
     const photos = R.cur('photo').filter(v => !v.deleted && v.date).map(v => ({ id: v.k, date: v.date, stall_id: v.stall || '', note: v.note || '', user_id: v.author, ts: v.ts }));
     const cleanCyc = R.cur('cleancyc').filter(v => !v.deleted).map(v => ({ id: v.k, start: v.start, note: v.note || '', user_id: v.author, ts: v.ts })).sort((a, b) => a.ts - b.ts);
     const cleanCk = R.cur('cleanck').map(v => ({ k: v.k, done: !!v.done, note: v.note || '', user_id: v.author, ts: v.ts }));
-    return { vet, feedDel, photos, cleanCyc, cleanCk, rotations, stalls, entries, moves, meds, farm, silos, siloReadings, weighings, settings, phases, growth, tasks, shifts, moods };
+    const crewR = R.cur('crew')[0];
+    const crew = crewR ? { ids: crewR.ids || [], at: crewR.at || '07:30', set: true } : { ids: null, at: '07:30', set: false };
+    const ships = R.cur('ship').filter(v => !v.deleted && v.date).map(v => ({ id: v.k, date: v.date, at: v.at || '', note: v.note || '', rotation_id: v.rot || null, user_id: v.author, ts: v.ts })).sort((a, b) => (a.date + a.at < b.date + b.at ? -1 : 1));
+    return { crew, ships, vet, feedDel, photos, cleanCyc, cleanCk, rotations, stalls, entries, moves, meds, farm, silos, siloReadings, weighings, settings, phases, growth, tasks, shifts, moods };
   });
 }
 
@@ -285,6 +288,8 @@ function dashboard(T, today, hourNow) {
   const farm = lastFarm ? { ...lastFarm, user_name: nameOf(lastFarm.user_id) } : null;
   for (const v of T.vet) { const end = addDays(v.to, v.wd || 0); if (v.wd > 0 && v.date <= today && end >= today)
     alerts.push({ level: 'info', kind: 'withdrawal', title: `Várakozási idő: ${v.product || v.kind}`, text: `${hd(end)}-ig tart az élelmezés-egészségügyi várakozási idő (${v.wd} nap az utolsó kezelés után). Addig a madarakat nem szabad vágóhídra adni.` }); }
+  for (const x of T.ships) { const dd = diffDays(x.date, today); if (dd >= 0 && dd <= 3)
+    alerts.push({ level: 'info', kind: 'ship', title: `Elszállítás ${dd === 0 ? 'ma' : dd === 1 ? 'holnap' : hd(x.date)}${x.at ? ', ' + x.at : ''}`, text: x.note || 'Készítsd elő a rakodást: itatók, etetők felhúzása, terelőfalak, rakodóút.' }); }
   alerts.sort((a, b) => (a.level === 'red' ? 0 : 1) - (b.level === 'red' ? 0 : 1));
   const ai = day >= 1 ? base.avgCum[Math.min(day, base.avgCum.length) - 1] : null;
   return { rotation: { id: rot.id, name: rot.name, start_date: rot.start_date, day, placed: cur.placed, stalls: stalls.length, weigh: weighInfo(T, rot, today) }, today, alerts, silos, gas, stalls: stallOut, farm,
@@ -542,6 +547,21 @@ const topicOf = uid => (S.config && S.config.people && S.config.people[uid] && S
 const farmTopic = () => (S.config && S.config.farmTopic) || null;
 // a következő 3 nap időzített feladatait beütemezi, ha még senki nem tette meg
 let schedBusy = false;
+// Ki dolgozik naponta: a kijelölt csapat, de csak rotáció alatt (betelepítéstől az elszállításig).
+const CREW_DEFAULT = ['istvan', 'alexandra', 'szabina', 'erik'];
+const plain = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function crewInfo(T) {
+  const us = users().filter(u => u.active);
+  const ids = T.crew.ids || us.filter(u => plain(u.name).split(/\s+/).some(w => CREW_DEFAULT.includes(w))).map(u => u.id);
+  const periods = T.rotations.filter(r => !r.historical).map(r => {
+    const sh = T.ships.filter(x => x.rotation_id === r.id || (!x.rotation_id && x.date >= r.start_date));
+    const later = T.rotations.find(o => !o.historical && o.start_date > r.start_date);
+    const own = sh.filter(x => !later || x.date < later.start_date);
+    const to = own.length ? own[own.length - 1].date : addDays(r.start_date, T.settings.rearing_days || 42);
+    return { rotation_id: r.id, name: r.name, from: r.start_date, to, planned: !own.length };
+  });
+  return { ids, at: T.crew.at, set: T.crew.set, periods, ships: T.ships.map(x => ({ ...x, user_name: nameOf(x.user_id) })) };
+}
 async function scheduleUpcoming() {
   if (schedBusy || !S.ready || !roleOf(S.myId)) return; schedBusy = true;
   try {
@@ -562,6 +582,17 @@ async function scheduleUpcoming() {
       if (done.has(k) || when < now + 15e3 || when > now + 2.9 * DAY) continue;
       await ntfy(farmTopic(), '⚖️ Ma súlymérés: ' + (d / 7) + '. hét', 'Istállónként mérj legalább 50 bakot és 50 tojót, és írd be a Rögzítés › Súlymérés részben.', when, ['scales']);
       await put('sched', k, { at: when });
+    }
+    // elszállítás: előző este 18-kor és aznap reggel 6-kor (vagy 2 órával előtte)
+    if (farmTopic()) for (const x of T.ships) {
+      if (x.date < addDays(nowParts().date, -1)) continue;
+      const lbl = x.at ? ' ' + x.at + '-kor' : '';
+      const evMs = budapestMs(x.date, x.at || '06:00'), early = budapestMs(x.date, '06:00');
+      for (const [k, when, title] of [['ship1|' + x.id, budapestMs(addDays(x.date, -1), '18:00'), '🚚 Holnap elszállítás' + lbl], ['ship2|' + x.id, Math.min(early, evMs - 2 * 3600e3), '🚚 Ma elszállítás' + lbl]]) {
+        if (done.has(k) || when < now + 15e3 || when > now + 2.9 * DAY) continue;
+        await ntfy(farmTopic(), title, x.note || 'Elszállítják a madarakat. Ellenőrizd az előkészületeket.', when, ['truck']);
+        await put('sched', k, { at: when });
+      }
     }
   } catch (e) { console.warn(e); } finally { schedBusy = false; }
 }
@@ -799,6 +830,14 @@ async function api(path, opt = {}) {
   if (R('PUT', /^\/growth-standard$/)) { needMgr(); if (!Array.isArray(b) || b.length > 60) throw bad('Hibás célgörbe.');
     const rows = b.map(r => ({ week: vInt(r.week, 'Hét', 1, 30), sex: r.sex === 'F' ? 'F' : 'M', weight_kg: vNum(r.weight_kg, 'Súly', 0.01, 40, false), feed_week_kg: vNum(r.feed_week_kg, 'Takarmány', 0, 20, false) }));
     await put('growth', 'x', { rows }); return { ok: true }; }
+  // fix napi beosztás és elszállítás
+  if (R('GET', /^\/crew$/)) return crewInfo(T);
+  if (R('PUT', /^\/crew$/)) { needMgr(); const ok = new Set(users().map(u => u.id)); const ids = (Array.isArray(b.ids) ? b.ids : []).filter(i => ok.has(i));
+    const at = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.at || '')) ? b.at : '07:30'; await put('crew', 'x', { ids, at }); return { ok: true }; }
+  if (R('POST', /^\/ships$/)) { needMgr(); const rot = activeRot(T);
+    const v = { date: vDate(b.date), at: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.at || '')) ? b.at : '', note: vStr(b.note, 'Megjegyzés', 200), rot: rot ? rot.id : null };
+    await put('ship', 'sp' + Date.now().toString(36), v); return { ok: true }; }
+  if (method === 'DELETE' && seg[0] === 'ships') { needMgr(); if (!T.ships.some(x => x.id === seg[1])) throw new ApiError(404, 'Nincs ilyen elszállítás.'); await put('ship', seg[1], { deleted: true }); return { ok: true }; }
   // állatorvosi napló
   if (R('GET', /^\/vet$/)) return [...T.vet].sort((a, b) => a.date < b.date ? 1 : -1).map(v => ({ ...v, end: addDays(v.to, v.wd || 0), user_name: nameOf(v.user_id), rot_name: (T.rotations.find(r => r.id === v.rotation_id) || {}).name || '' }));
   if (R('POST', /^\/vet$/)) { needMgr(); const rot = activeRot(T);

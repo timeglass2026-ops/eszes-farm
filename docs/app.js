@@ -418,25 +418,36 @@ async function vBea() {
   const today = S.boot.today;
   const start = S.wstart || addDays(today, -weekday(today));
   const days = [...Array(7)].map((_, i) => addDays(start, i));
-  const mid = days[3];
-  const monthFrom = mid.slice(0, 8) + '01';
   const yr = (S.lyear || today.slice(0, 4));
-  const [shifts, month, lv, lv2] = await Promise.all([api(`/shifts?from=${start}&to=${days[6]}`), api(`/shifts?from=${monthFrom}&to=${addDays(monthFrom, 30)}`), api('/leaves?year=' + yr), start.slice(0, 4) !== days[6].slice(0, 4) || start.slice(0, 4) !== yr ? api('/leaves?year=' + days[6].slice(0, 4)) : null]);
+  const [cr, lv, lv2] = await Promise.all([api('/crew'), api('/leaves?year=' + yr), start.slice(0, 4) !== days[6].slice(0, 4) || start.slice(0, 4) !== yr ? api('/leaves?year=' + days[6].slice(0, 4)) : null]);
   const wkLeaves = [...lv.list, ...(lv2 ? lv2.list : [])];
   const onLeave = (uid, d) => wkLeaves.find(l => l.user_id === uid && l.status !== 'no' && l.from <= d && l.to >= d);
   const users = S.boot.users.filter(u => u.active);
-  const get = (uid, d) => shifts.find(s => s.user_id === uid && s.date === d)?.kind || '';
-  const nights = users.map(u => [u, month.filter(s => s.user_id === u.id && s.kind === 'N' && s.date.slice(0, 7) === mid.slice(0, 7)).length]).sort((a, b) => b[1] - a[1]);
-  const maxN = Math.max(1, ...nights.map(x => x[1]));
-  const lbl = k => k === 'D' ? 'N' : k === 'N' ? 'É' : '–';
+  const crew = users.filter(u => cr.ids.includes(u.id)), rest = users.filter(u => !cr.ids.includes(u.id));
+  const inRot = d => cr.periods.some(p => d >= p.from && d <= p.to);
+  const shipOn = d => cr.ships.filter(x => x.date === d);
+  const upShips = cr.ships.filter(x => x.date >= today);
+  const mg = isMgr();
   shell(`
+  <h2>Beosztás</h2>
+  <p class="muted" style="margin:0">Rotáció alatt minden nap <b>${esc(cr.at)}</b>-tól dolgozik: ${crew.length ? crew.map(u => esc(u.name)).join(', ') : 'még nincs kijelölve'}. Szervizperiódusban nincs beosztás.</p>
+  ${upShips.length ? `<div class="card" style="margin-top:12px">${ic('truck')} <b>Elszállítás</b>${upShips.slice(0, 3).map(x => `<div>${huDate(x.date)}${x.at ? ', ' + esc(x.at) : ''}${x.note ? ' · <span class="muted">' + esc(x.note) + '</span>' : ''}</div>`).join('')}</div>` : ''}
   <div class="row" style="margin-top:14px;justify-content:space-between"><button class="btn sec small" id="pw">‹ Előző</button><b>${huDate(start).slice(6)} – ${huDate(days[6]).slice(6)}</b><button class="btn sec small" id="nw">Következő ›</button></div>
-  <div class="scroll" style="margin-top:10px"><table class="sched"><thead><tr><th>Név</th>${days.map(d => `<th${d === today ? ' style="color:var(--green)"' : ''}>${DAYS[weekday(d)]}<br>${d.slice(8)}</th>`).join('')}</tr></thead><tbody>
-  ${users.map(u => `<tr><td>${esc(u.name)}</td>${days.map(d => { const k = get(u.id, d), L = onLeave(u.id, d); if (L) return `<td><span class="sh L${L.status === 'wait' ? ' q' : ''}" title="${L.status === 'wait' ? 'Szabadság, jóváhagyásra vár' : 'Szabadság'}">${L.status === 'wait' ? 'Sz?' : 'Sz'}</span></td>`; return isMgr() ? `<td><button class="sh ${k}" data-u="${u.id}" data-d="${d}" data-k="${k}">${lbl(k)}</button></td>` : `<td><span class="sh ${k}">${lbl(k)}</span></td>`; }).join('')}</tr>`).join('')}
+  <div class="scroll" style="margin-top:10px"><table class="sched"><thead><tr><th>Név</th>${days.map(d => `<th${d === today ? ' style="color:var(--green)"' : ''}>${DAYS[weekday(d)]}<br>${d.slice(8)}${shipOn(d).length ? '<br>' + ic('truck') : ''}</th>`).join('')}</tr></thead><tbody>
+  ${crew.map(u => `<tr><td title="${esc(u.name)}">${esc(u.name.trim().split(/\s+/).slice(-1)[0])}</td>${days.map(d => { const L = onLeave(u.id, d); if (L) return `<td><span class="sh L${L.status === 'wait' ? ' q' : ''}" title="Szabadság">${L.status === 'wait' ? 'Sz?' : 'Sz'}</span></td>`;
+    return inRot(d) ? `<td><span class="sh D" style="width:auto;min-width:34px;padding:0 3px;font-size:12px">${esc(cr.at.replace(/^0/, ''))}</span></td>` : '<td><span class="sh">–</span></td>'; }).join('')}</tr>`).join('')}
   </tbody></table></div>
-  <div class="legend"><span><span class="sh D" style="width:auto;padding:0 6px;height:auto">N</span> nappal</span><span><span class="sh N" style="width:auto;padding:0 6px;height:auto">É</span> éjszaka</span><span><span class="sh L" style="width:auto;padding:0 6px;height:auto">Sz</span> szabadság</span><span>– szabad</span>${isMgr() ? '<span>Koppints egy cellára a váltáshoz.</span>' : ''}</div>
-  <h3>Éjszakák ${mid.slice(0, 4)}. ${mid.slice(5, 7)}. hónapban</h3>
-  ${nights.map(([u, c]) => `<div class="silo"><div class="r"><span>${esc(u.name)}</span><b>${c}</b></div><div class="bar"><i style="width:${c / maxN * 100}%;background:var(--night)"></i></div></div>`).join('')}
+  <div class="legend"><span><span class="sh D" style="width:auto;padding:0 6px;height:auto">${esc(cr.at)}</span> munkakezdés</span><span><span class="sh L" style="width:auto;padding:0 6px;height:auto">Sz</span> szabadság</span><span>– szervizperiódus</span><span>${ic('truck')} elszállítás</span></div>
+  ${rest.length ? `<p class="muted" style="font-size:14px">Nincsenek beosztva: ${rest.map(u => esc(u.name)).join(', ')}.</p>` : ''}
+  ${mg ? `<details class="sec" id="shd"><summary>${ic('truck')} Elszállítás ütemezése</summary><form id="shf"><div class="fields">
+    <label class="f">Nap<input name="date" type="date" required min="${today}"></label><label class="f">Időpont<input name="at" type="time" value="06:00"></label>
+    <label class="f" style="grid-column:1/-1">Megjegyzés<input name="note" maxlength="200" placeholder="pl. 2 kamion, hízlalda: …"></label></div>
+    <p class="muted" style="margin:6px 0 0">Az elszállítás napjáig tart a rotáció beosztása. Előző este 18-kor és aznap reggel értesítést kap mindenki.</p>
+    <div class="acts"><button class="btn grow">Ütemezés</button></div></form>
+    ${cr.ships.filter(x => x.date >= addDays(today, -30)).map(x => `<div class="row log"><div class="grow"><b>${huDate(x.date)}${x.at ? ', ' + esc(x.at) : ''}</b> <span class="muted">${esc(x.note)}</span></div><button class="btn sec small" data-shdel="${x.id}">Törlés</button></div>`).join('')}</details>
+  <details class="sec"><summary>Ki dolgozik minden nap?</summary><form id="crf"><div class="chips">${users.map(u => `<label class="chip"><input type="checkbox" name="ids" value="${u.id}" ${cr.ids.includes(u.id) ? 'checked' : ''}><span>${esc(u.name)}</span></label>`).join('')}</div>
+    <label class="f" style="max-width:180px">Munkakezdés<input name="at" type="time" value="${esc(cr.at)}"></label>
+    <div class="acts"><button class="btn grow">Mentés</button></div></form></details>` : ''}
   <h3 id="szab">Szabadság ${yr}</h3>
   <details class="sec" id="lvd"><summary>${isMgr() ? '+ Szabadság beírása' : '+ Szabadság kérése'}</summary><form id="lvf"><div class="fields">
     ${isMgr() ? `<label class="f" style="grid-column:1/-1">Kinek<select name="user_id">${users.map(u => `<option value="${u.id}" ${u.id === S.boot.me.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>` : ''}
@@ -461,10 +472,11 @@ async function vBea() {
   $('#lpy').onclick = () => { S.lyear = String(Number(yr) - 1); route(true); }; $('#lny').onclick = () => { S.lyear = String(Number(yr) + 1); route(true); };
   $('#pw').onclick = () => { S.wstart = addDays(start, -7); route(); };
   $('#nw').onclick = () => { S.wstart = addDays(start, 7); route(); };
-  document.querySelectorAll('button.sh').forEach(b => b.onclick = async () => {
-    const next = { '': 'D', D: 'N', N: '' }[b.dataset.k];
-    try { await api('/shifts', { method: 'PUT', body: { user_id: b.dataset.u, date: b.dataset.d, kind: next } }); b.dataset.k = next; b.className = 'sh ' + next; b.textContent = lbl(next); }
-    catch (e) { toast(e.message, true); } });
+  if (mg) {
+    const sf = $('#shf'); sf.onsubmit = async e => { e.preventDefault(); try { await api('/ships', { method: 'POST', body: { date: sf.date.value, at: sf.at.value, note: sf.note.value } }); toast('Elszállítás ütemezve'); route(true); } catch (er) { toast(er.message, true); } };
+    document.querySelectorAll('[data-shdel]').forEach(x => x.onclick = async () => { try { await api('/ships/' + x.dataset.shdel, { method: 'DELETE' }); toast('Törölve'); route(true); } catch (er) { toast(er.message, true); } });
+    const cf = $('#crf'); cf.onsubmit = async e => { e.preventDefault(); try { await api('/crew', { method: 'PUT', body: { ids: [...cf.querySelectorAll('[name=ids]:checked')].map(x => x.value), at: cf.at.value } }); toast('Beosztás mentve'); route(true); } catch (er) { toast(er.message, true); } };
+  }
 }
 
 // ---------- Elemzés ----------
