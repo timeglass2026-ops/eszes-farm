@@ -893,7 +893,8 @@ function setup(F, app, options, emu) {
 }
 const authState = () => new Promise(res => { const off = S.F.onAuthStateChanged(S.auth, u => { off(); res(u); }); });
 async function login(username, password) {
-  try { await S.F.signInWithEmailAndPassword(S.auth, emailOf(username), password); }
+  const pw = String(password || ''), tp = pw.trim();
+  try { try { await S.F.signInWithEmailAndPassword(S.auth, emailOf(username), pw); } catch (e1) { if (tp && tp !== pw && e1.code === 'auth/invalid-credential') await S.F.signInWithEmailAndPassword(S.auth, emailOf(username), tp); else throw e1; } }
   catch (e) { throw new ApiError(401, ['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email'].includes(e.code) ? 'Hibás felhasználónév vagy jelszó.' : e.code === 'auth/too-many-requests' ? 'Túl sok próbálkozás, várj pár percet.' : 'Nem sikerült belépni: ' + (e.code || e.message)); }
 }
 async function logout() { await S.F.signOut(S.auth); location.reload(); }

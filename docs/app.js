@@ -52,8 +52,8 @@ function renderLogin(mode) {
   const setup = mode === 'setup';
   $('#app').innerHTML = `<div class="login"><img src="${LOGO}" alt="Eszes Farms"><h1 class="sr">Eszes Farm</h1><p class="muted">${setup ? 'A telep létrehozása (csak egyszer, a tulajnak)' : 'Pulyka előnevelő telep'}</p>
   <form id="lf">${setup ? '<label class="f">A neved<input id="ln" autocomplete="name" required maxlength="80" placeholder="pl. Eszes Erik"></label>' : ''}
-  <label class="f">Felhasználónév<input id="lu" autocomplete="username" autocapitalize="none" required ${setup ? 'pattern="[a-z0-9._\\-]{3,40}" placeholder="pl. erik"' : ''}></label>
-  <label class="f">Jelszó<span style="position:relative;display:block"><input id="lp" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required ${setup ? 'minlength="6"' : ''} style="padding-right:64px"><span role="button" tabindex="0" id="eye" class="eye" aria-label="Jelszó mutatása">mutat</span></span></label>
+  <label class="f">Felhasználónév<input id="lu" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required ${setup ? 'pattern="[a-z0-9._\\-]{3,40}" placeholder="pl. erik"' : ''}></label>
+  <label class="f">Jelszó<span style="position:relative;display:block"><input id="lp" type="password" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="${setup ? 'new-password' : 'current-password'}" required ${setup ? 'minlength="6"' : ''} style="padding-right:64px"><span role="button" tabindex="0" id="eye" class="eye" aria-label="Jelszó mutatása">mutat</span></span></label>
   <div class="err" id="le"></div><button class="btn w">${setup ? 'Telep létrehozása' : 'Belépés'}</button></form>
   <p class="muted" style="margin-top:18px;font-size:14px">${setup ? '<a href="#" id="sw">Vissza a belépéshez</a>' : 'A felhasználónevet és a jelszót a tulajtól kapod. Elfelejtett jelszó: szólj a tulajnak.<br><br><span style="font-size:13px">Tulaj, első indítás: <a href="#" id="sw">telep létrehozása</a></span>'}</p></div>`;
   $('#sw').onclick = e => { e.preventDefault(); renderLogin(setup ? '' : 'setup'); };
