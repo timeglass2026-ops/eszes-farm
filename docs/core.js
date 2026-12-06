@@ -270,7 +270,7 @@ function dashboard(T, today, hourNow) {
   const farm = lastFarm ? { ...lastFarm, user_name: nameOf(lastFarm.user_id) } : null;
   alerts.sort((a, b) => (a.level === 'red' ? 0 : 1) - (b.level === 'red' ? 0 : 1));
   const ai = day >= 1 ? base.avgCum[Math.min(day, base.avgCum.length) - 1] : null;
-  return { rotation: { id: rot.id, name: rot.name, start_date: rot.start_date, day, placed: cur.placed, stalls: stalls.length }, today, alerts, silos, gas, stalls: stallOut, farm,
+  return { rotation: { id: rot.id, name: rot.name, start_date: rot.start_date, day, placed: cur.placed, stalls: stalls.length, weigh: weighInfo(T, rot, today) }, today, alerts, silos, gas, stalls: stallOut, farm,
     kpi: { dead_today: stallOut.reduce((a, s) => a + (s.dead_today || 0), 0), cum_pct: cur.pct, avg_cum_pct: ai ?? null, best: (() => { const done = series.filter(s => !s.active && !s.incomplete && s.days >= 30 && s.placed); if (!done.length || day < 1) return null; const b = done.reduce((p, c) => p.pct < c.pct ? p : c); return { name: b.name, cum_pct: b.cum[Math.min(day, b.cum.length) - 1], final_pct: b.pct }; })(),
       expected_today: stallOut.reduce((a, s) => a + (s.expected_today || 0), 0) || null, gas_today: gasToday, gas_avg: gasAvg,
       water_today: stallOut.some(s => s.water_today != null) ? stallOut.reduce((a, s) => a + (s.water_today || 0), 0) : null } };
@@ -289,6 +289,16 @@ function feedScale(T) { return cached('fscale', () => { const st = T.settings, s
 function targetFeedDay(T, sex, day) { if (day < 1) return 0; const w = Math.min(Math.ceil(day / 7), 6), k = feedScale(T); return BUT6_FEED[sex][w - 1] / 1000 * (w <= 4 ? k.k14 : k.k56); }
 // várható ivóvíz l/madár/nap (a takarmány kétszerese, 20–25 °C-on)
 const targetWaterDay = (T, day, maleShare) => (maleShare * targetFeedDay(T, 'M', day) + (1 - maleShare) * targetFeedDay(T, 'F', day)) * (T.settings.water_per_feed || 2);
+// heti súlymérés: a betelepítés napjával azonos hétnapon (7., 14., 21. … életnap)
+function weighInfo(T, rot, today) {
+  if (!rot) return null; const day = diffDays(today, rot.start_date), end = T.settings.rearing_days || 42;
+  const ids = new Set(T.stalls.filter(x => x.rotation_id === rot.id).map(x => x.id)), ws = T.weighings.filter(w => ids.has(w.stall_id));
+  const lastDay = Math.floor(day / 7) * 7, lastDate = addDays(rot.start_date, lastDay);
+  const nextDay = day % 7 === 0 ? day : lastDay + 7;
+  return { due: day >= 7 && day <= end && day % 7 === 0, week: Math.floor(day / 7), done_today: ws.some(w => w.date === today),
+    missed: day > 7 && day % 7 >= 1 && day % 7 <= 3 && lastDay >= 7 && lastDay <= end && !ws.some(w => w.date >= lastDate),
+    last_date: lastDate, last_week: lastDay / 7, next_day: nextDay, next_date: nextDay <= end ? addDays(rot.start_date, nextDay) : null };
+}
 function growth(T, rot) {
   if (!rot) return null; const s = std(T), days = Math.max(T.settings.rearing_days || 42, 7), target = { M: [], F: [] };
   for (let d = 0; d <= days; d++) { target.M.push(targetWeight(s, 'M', d)); target.F.push(targetWeight(s, 'F', d)); }
@@ -328,8 +338,10 @@ function recommendations(T, today, hourNow) {
   for (const sex of ['M', 'F']) { const last = g.measured.filter(m => m.sex === sex).slice(-1)[0]; if (!last || last.dev_pct == null) continue; const nm = sex === 'M' ? 'bakok' : 'tojók';
     if (last.dev_pct <= -st.growth_dev_pct) out.push({ level: 'warn', title: `A ${nm} ${fmt(-last.dev_pct)}%-kal elmaradnak a célsúlytól`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g)} g, cél ${fmt(last.target_kg * 1000)} g. Nézd meg a takarmány- és vízfelvételt, az etetők magasságát, a hőmérsékletet és a telepítési sűrűséget.` });
     else if (last.dev_pct >= st.growth_dev_pct) out.push({ level: 'ok', title: `A ${nm} ${fmt(last.dev_pct)}%-kal a célsúly fölött`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g)} g, cél ${fmt(last.target_kg * 1000)} g.` }); }
-  const lastW = g.measured.slice(-1)[0];
-  if (dash.rotation.day >= 7 && (!lastW || diffDays(today, lastW.date) >= 7)) out.push({ level: 'info', title: 'Ideje súlyt mérni', text: 'Az utolsó mérés óta legalább egy hét telt el. Mérj istállónként legalább 50 bakot és 50 tojót.' });
+  { const wi = dash.rotation.weigh;
+    if (wi && wi.due && !wi.done_today) out.push({ level: 'warn', title: `Ma súlymérés: ${wi.week}. hét`, text: 'Ma van a betelepítés napja szerinti heti mérés. Istállónként mérj legalább 50 bakot és 50 tojót, és írd be a Rögzítés › Súlymérés részben.' });
+    else if (wi && wi.due) out.push({ level: 'ok', title: `A ${wi.week}. heti súlymérés megvan`, text: 'Köszönjük, a mért súly bekerült a súlygörbébe.' });
+    else if (wi && wi.missed) out.push({ level: 'warn', title: `Elmaradt a ${wi.last_week}. heti súlymérés`, text: `${hd(wi.last_date)} lett volna. Pótold minél előbb, a mai dátummal rögzítve is jó.` }); }
   for (const a of dash.alerts) {
     if (a.kind === 'mortality') out.push({ level: 'red', title: a.title, text: a.text + ' Boncoltass, nézd meg a vízfogyást és a hőmérsékletet az érintett istállóban.' });
     if (a.kind === 'water' && /kevés/.test(a.title)) out.push({ level: 'warn', title: a.title, text: a.text + ' A vízfelvétel csökkenése gyakran 1–2 nappal megelőzi a betegséget: ellenőrizd az itatókat és a madarakat.' });
@@ -410,6 +422,14 @@ async function scheduleUpcoming() {
       const topic = t.assignee_id ? topicOf(t.assignee_id) : farmTopic();
       await ntfy(topic, '⏰ ' + t.at + ' · ' + t.title, (t.assignee_id ? nameOf(t.assignee_id) + ', ' : '') + 'itt az ideje: ' + t.title, when, ['alarm_clock']);
       await put('sched', t.id, { at: when });
+    }
+    // heti súlymérés emlékeztető reggel 7-kor a közös csatornára
+    const rot = activeRot(T), end = T.settings.rearing_days || 42;
+    if (rot && farmTopic()) for (let d = 7; d <= end; d += 7) {
+      const date = addDays(rot.start_date, d), k = 'weigh|' + rot.id + '|' + d, when = budapestMs(date, '07:00');
+      if (done.has(k) || when < now + 15e3 || when > now + 2.9 * DAY) continue;
+      await ntfy(farmTopic(), '⚖️ Ma súlymérés: ' + (d / 7) + '. hét', 'Istállónként mérj legalább 50 bakot és 50 tojót, és írd be a Rögzítés › Súlymérés részben.', when, ['scales']);
+      await put('sched', k, { at: when });
     }
   } catch (e) { console.warn(e); } finally { schedBusy = false; }
 }

@@ -132,6 +132,9 @@ function moodCard(list) {
   return `<h3>Csapat hangulata ma ${moodOf(Math.round(avg))[1]}</h3><div class="card">${list.sort((a, b) => a.mood - b.mood).map(m => `<div class="row" style="gap:8px;padding:3px 0"><span style="font-size:20px">${moodOf(m.mood)[1]}</span><b>${esc(m.name)}</b><span class="muted">${esc(moodOf(m.mood)[2].toLowerCase())}${m.note ? ' · ' + esc(m.note) : ''}</span></div>`).join('')}
     ${low.length ? `<div class="ro" style="color:var(--red)">${low.length} fő rosszul vagy fáradtan érzi magát. Érdemes rákérdezni.</div>` : ''}</div>`;
 }
+function weighCard(w) { if (!w || !(w.due || w.missed)) return '';
+  if (w.due && w.done_today) return `<div class="card alert ok"><b>⚖️ A ${w.week}. heti súlymérés megvan</b><span>Köszönjük!</span></div>`;
+  return `<a class="card alert warn" href="#rog" style="display:block;text-decoration:none"><b>⚖️ ${w.due ? `Ma súlymérés: ${w.week}. hét` : `Elmaradt a ${w.last_week}. heti súlymérés`}</b><span>Istállónként legalább 50 bak és 50 tojó. Beírás: Rögzítés › Súlymérés.</span></a>`; }
 function medCard(list, title) { if (!list.length) return '';
   return `<div class="box"><h4>${title}</h4>${list.map(m => `<div style="margin-top:6px"><b>💧 ${esc(m.name)}</b> · ${esc(m.dose)}<div class="muted">${m.days > 1 ? `${m.day}. nap a ${m.days}-ból · ` : ''}${esc(m.note)}${m.note ? ' · ' : ''}kiírta: ${esc(m.user_name)}</div></div>`).join('')}</div>`; }
 // ---------- kötelező értesítés-beállítás ----------
@@ -182,6 +185,7 @@ async function vSzia() {
     <label class="f" style="margin-top:8px">Ha szeretnéd, írd le pár szóban<input id="mn" maxlength="200" value="${esc(my ? my.note : '')}" placeholder="pl. kicsit fáj a hátam"></label>
     <div id="mt" class="muted" style="margin-top:6px">${my ? 'Köszönjük, hogy megírtad! Bármikor átírhatod.' : 'A telepvezető és a tulaj látja.'}</div></div>
   ${medCard(meds, 'Ma ezt isszák')}
+  ${weighCard(d.rotation && d.rotation.weigh)}
   <h3>${myTasks.length ? `Mai feladataid · ${open ? open + ' van hátra' : 'mind kész 🎉'}` : 'Mai feladataid'}</h3>
   ${myTasks.length ? myTasks.map(t => `<div class="task ${t.done ? 'done' : ''}"><input type="checkbox" data-id="${t.id}" ${t.done ? 'checked' : ''} aria-label="Kész"><div class="grow"><div class="t">${t.at ? `<span class="pill">${esc(t.at)}</span> ` : ''}${esc(t.title)}</div><div class="s">${t.assignee_id ? 'neked' : 'bárki elvégezheti'}${t.done ? ' · kész: ' + esc(t.done_by_name || '') : ''}</div></div></div>`).join('') : '<div class="card muted">Ma nincs kiírt feladatod. Nézd meg a Rögzítés oldalt, hogy minden be van-e írva.</div>'}
   <div id="ics"></div>
@@ -270,7 +274,7 @@ async function vRog() {
     <label class="f">Készlet most (t)<input name="level_t" type="number" inputmode="decimal" step="any" min="0" value="${s.level_t ?? ''}" ${dis(c)}></label>
     <label class="f">Beszállítva ma (t)<input name="delivered_t" type="number" inputmode="decimal" step="any" min="0" value="${s.delivered_t ?? ''}" ${dis(c)}></label></div>
     ${c ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(false)}</form>`; }).join('')}` : ''}
-  ${d.stalls.length ? `<details><summary>Súlymérés</summary>${d.stalls.map(s => ['M', 'F'].map(sex => { const w = W(s.id, sex); const c = can(w?.user_id); return `<form class="box" data-weigh="${s.id}" data-sex="${sex}"><h4>${esc(s.name)}, ${sex === 'M' ? 'bak' : 'tojó'}${by(w?.user_name)}</h4><div class="fields">
+  ${d.stalls.length ? `<details id="weigh" ${d.day >= 7 && d.day % 7 === 0 ? 'open' : ''}><summary>Súlymérés${d.day >= 7 && d.day % 7 === 0 ? ` · ma heti mérés (${d.day / 7}. hét)` : d.day >= 0 ? ` · következő: ${d.day < 7 ? 7 : Math.ceil((d.day + 1) / 7) * 7}. nap` : ''}</summary><p class="muted" style="margin:4px 0 8px">Hetente egyszer, a betelepítés napjával azonos napon (7., 14., 21. … nap). Istállónként legalább 50 bakot és 50 tojót mérj, és az átlagot írd be grammban.</p>${d.stalls.map(s => ['M', 'F'].map(sex => { const w = W(s.id, sex); const c = can(w?.user_id); return `<form class="box" data-weigh="${s.id}" data-sex="${sex}"><h4>${esc(s.name)}, ${sex === 'M' ? 'bak' : 'tojó'}${by(w?.user_name)}</h4><div class="fields">
     <label class="f">Átlagsúly (g)<input name="avg_g" type="number" inputmode="decimal" step="any" min="1" value="${w?.avg_g ?? ''}" ${dis(c)}></label>
     <label class="f">Mért darab<input name="sample_n" type="number" inputmode="numeric" min="0" value="${w?.sample_n ?? ''}" ${dis(c)}></label></div>
     ${c ? '<button class="btn small" style="margin-top:10px">Mentés</button>' : roNote(false)}</form>`; }).join('')).join('')}</details>` : ''}`);
