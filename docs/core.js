@@ -150,7 +150,7 @@ function tables() {
     const cleanCyc = R.cur('cleancyc').filter(v => !v.deleted).map(v => ({ id: v.k, start: v.start, note: v.note || '', user_id: v.author, ts: v.ts })).sort((a, b) => a.ts - b.ts);
     const cleanCk = R.cur('cleanck').map(v => ({ k: v.k, done: !!v.done, note: v.note || '', user_id: v.author, ts: v.ts }));
     const crewR = R.cur('crew')[0];
-    const crew = crewR ? { ids: crewR.ids || [], at: crewR.at || '07:30', set: true } : { ids: null, at: '07:30', set: false };
+    const crew = crewR ? { ids: crewR.ids || [], at: crewR.at || '07:30', to: crewR.to || '15:00', set: true } : { ids: null, at: '07:30', to: '15:00', set: false };
     const ships = R.cur('ship').filter(v => !v.deleted && v.date).map(v => ({ id: v.k, date: v.date, at: v.at || '', note: v.note || '', rotation_id: v.rot || null, user_id: v.author, ts: v.ts })).sort((a, b) => (a.date + a.at < b.date + b.at ? -1 : 1));
     return { crew, ships, vet, feedDel, photos, cleanCyc, cleanCk, rotations, stalls, entries, moves, meds, farm, silos, siloReadings, weighings, settings, phases, growth, tasks, shifts, moods };
   });
@@ -560,7 +560,7 @@ function crewInfo(T) {
     const to = own.length ? own[own.length - 1].date : addDays(r.start_date, T.settings.rearing_days || 42);
     return { rotation_id: r.id, name: r.name, from: r.start_date, to, planned: !own.length };
   });
-  return { ids, at: T.crew.at, set: T.crew.set, periods, ships: T.ships.map(x => ({ ...x, user_name: nameOf(x.user_id) })) };
+  return { ids, at: T.crew.at, to: T.crew.to, set: T.crew.set, periods, ships: T.ships.map(x => ({ ...x, user_name: nameOf(x.user_id) })) };
 }
 async function scheduleUpcoming() {
   if (schedBusy || !S.ready || !roleOf(S.myId)) return; schedBusy = true;
@@ -833,7 +833,7 @@ async function api(path, opt = {}) {
   // fix napi beosztás és elszállítás
   if (R('GET', /^\/crew$/)) return crewInfo(T);
   if (R('PUT', /^\/crew$/)) { needMgr(); const ok = new Set(users().map(u => u.id)); const ids = (Array.isArray(b.ids) ? b.ids : []).filter(i => ok.has(i));
-    const at = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.at || '')) ? b.at : '07:30'; await put('crew', 'x', { ids, at }); return { ok: true }; }
+    const tm = (x, d) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(x || '')) ? x : d; await put('crew', 'x', { ids, at: tm(b.at, '07:30'), to: tm(b.to, '15:00') }); return { ok: true }; }
   if (R('POST', /^\/ships$/)) { needMgr(); const rot = activeRot(T);
     const v = { date: vDate(b.date), at: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(b.at || '')) ? b.at : '', note: vStr(b.note, 'Megjegyzés', 200), rot: rot ? rot.id : null };
     await put('ship', 'sp' + Date.now().toString(36), v); return { ok: true }; }
