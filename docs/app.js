@@ -448,10 +448,10 @@ async function vEle() {
       <div class="kpi"><div class="l">Készlet a silókban</div><div class="v">${num(f.stock_t, 1)} t</div><div class="d">napi igény kb. ${num(f.model_daily_t, 2)} t</div></div>
       <div class="kpi"><div class="l">Elfogy</div><div class="v">${f.model_runout_date ? huDate(f.model_runout_date).slice(6) : 'kitart'}</div><div class="d">${f.model_runout_date ? 'a célgörbe szerinti igénnyel' : 'az előnevelés végéig'}</div></div></div>
     <h3>Hátralévő igény fázisonként</h3>
-    <div class="scroll"><table><thead><tr><th>Fázis</th><th>Napok</th><th>Kezdés</th><th class="n">Hátralévő (t)</th></tr></thead><tbody>
-    ${f.per_phase.map(p => `<tr><td>${esc(p.name)}</td><td>${p.from_day}–${p.to_day}.</td><td>${huDate(p.start_date)}</td><td class="n">${num(p.remaining_t, 1)}</td></tr>`).join('')}
-    <tr><td><b>Összesen</b></td><td></td><td></td><td class="n"><b>${num(f.remaining_total_t, 1)}</b></td></tr></tbody></table></div>
-    <p class="muted">Az igény a mostani élő létszám (${num(f.alive.M)} bak, ${num(f.alive.F)} tojó) és a célgörbe heti takarmányfelvétele alapján számol. A fázisok napjai a Beállításokban a takarmánygyártó ajánlásához igazíthatók.</p>
+    <div class="scroll"><table><thead><tr><th>Fázis</th><th>Napok</th><th class="hs">Kezdés</th><th class="n">kg/db</th><th class="n">Össz. t</th><th class="n">Hátra t</th></tr></thead><tbody>
+    ${f.per_phase.map(p => `<tr><td>${esc(p.name)}</td><td style="white-space:nowrap">${p.from_day}–${p.to_day}.</td><td class="hs">${huDate(p.start_date)}</td><td class="n">${num(p.kg_bird, 2)}</td><td class="n">${num(p.total_t, 1)}</td><td class="n">${num(p.remaining_t, 1)}</td></tr>`).join('')}
+    <tr><td><b>Összesen</b></td><td></td><td class="hs"></td><td class="n"><b>${num(f.per_phase.reduce((a, p) => a + p.kg_bird, 0), 2)}</b></td><td class="n"><b>${num(f.per_phase.reduce((a, p) => a + p.total_t, 0), 1)}</b></td><td class="n"><b>${num(f.remaining_total_t, 1)}</b></td></tr></tbody></table></div>
+    <p class="muted">A mostani élő létszámmal (${num(f.alive.M)} bak, ${num(f.alive.F)} tojó) számol: Indító 1 madaranként ${num(S.boot.settings.feed_w14_kg, 2)} kg, Indító 2 ${num(S.boot.settings.feed_w56_kg, 2)} kg, napokra az Aviagen B.U.T. 6 görbe szerint elosztva. A fázisok napjai és a kg-ok a Beállításokban átírhatók.</p>
     <div class="fig" style="height:220px"><svg id="c3"></svg></div>
     <p class="muted">Várható napi takarmányigény (t) életnap szerint.</p>` : '<div class="empty">Nincs aktív rotáció.</div>'}
   </section>`);
@@ -537,7 +537,7 @@ async function vBeall() {
   const mg = isMgr();
   const [users, rots, std] = mg ? await Promise.all([api('/users'), api('/rotations'), api('/growth-standard')]) : [[], [], []];
   const st = S.boot.settings, ph = S.boot.phases;
-  const SET = [['leave_days', 'Szabadság: éves keret (nap, alapértelmezés)', 1], ['feed_w14_kg', 'Takarmány 1–4. hét (kg/madár, összesen)', .01], ['feed_w56_kg', 'Takarmány 5–6. hét (kg/madár, összesen)', .01], ['water_per_feed', 'Víz: a takarmány hányszorosa (l/kg)', .1], ['water_dev_pct', 'Víz eltérés (%)', 1], ['gas_dev_pct', 'Gáz eltérés (%)', 1], ['growth_dev_pct', 'Célsúlytól eltérés (%)', 1], ['feed_lead_days', 'Táp szállítási idő (nap)', 1], ['gas_lead_days', 'Gáz szállítási idő (nap)', 1], ['rearing_days', 'Előnevelés hossza (nap)', 1]];
+  const SET = [['leave_days', 'Szabadság: éves keret (nap, alapértelmezés)', 1], ['feed_w14_kg', 'Indító 1 (1–4. hét), kg/madár', .01], ['feed_w56_kg', 'Indító 2 (5–6. hét), kg/madár', .01], ['water_per_feed', 'Víz: a takarmány hányszorosa (l/kg)', .1], ['water_dev_pct', 'Víz eltérés (%)', 1], ['gas_dev_pct', 'Gáz eltérés (%)', 1], ['growth_dev_pct', 'Célsúlytól eltérés (%)', 1], ['feed_lead_days', 'Táp szállítási idő (nap)', 1], ['gas_lead_days', 'Gáz szállítási idő (nap)', 1], ['rearing_days', 'Előnevelés hossza (nap)', 1]];
   const people = mg ? users : S.boot.users;
   const owner = me.role === 'owner';
   shell(`<h2>${mg ? 'Beállítások' : 'Profilom'}</h2>

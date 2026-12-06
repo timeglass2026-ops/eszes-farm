@@ -19,13 +19,15 @@ class ApiError extends Error { constructor(status, m) { super(m); this.status = 
 const bad = m => new ApiError(400, m);
 const forbid = m => new ApiError(403, m);
 
-const DEFAULT_SETTINGS = { feed_lead_days: 2, gas_lead_days: 3, leave_days: 20, mortality_factor: 1.5, mortality_min: 5, feed_w14_kg: 1.59, feed_w56_kg: 2.1, water_per_feed: 2, water_dev_pct: 25, gas_dev_pct: 25, growth_dev_pct: 8, rearing_days: 42 };
+const DEFAULT_SETTINGS = { feed_lead_days: 2, gas_lead_days: 3, leave_days: 20, mortality_factor: 1.5, mortality_min: 5, feed_w14_kg: 1.6, feed_w56_kg: 2.2, water_per_feed: 2, water_dev_pct: 25, gas_dev_pct: 25, growth_dev_pct: 8, rearing_days: 42 };
 const GROWTH = { M: [[0.16, 0.17], [0.36, 0.22], [0.73, 0.45], [1.34, 0.76], [2.06, 0.97], [2.94, 1.26], [3.99, 1.57], [5.10, 1.81]],
   F: [[0.15, 0.17], [0.38, 0.29], [0.71, 0.44], [1.16, 0.64], [1.71, 0.87], [2.49, 1.21], [3.33, 1.46], [4.27, 1.69]] };
 // Aviagen B.U.T. 6 hivatalos napi takarmányfelvétele hetenként (g/madár/nap, 1–6. hét).
 // A görbe alakját ebből vesszük, a mennyiséget Erik adataihoz igazítjuk: 1–4. hét 1,59 kg, 5–6. hét 2,1 kg madaranként.
 const BUT6_FEED = { M: [24, 46, 75, 111, 154, 204], F: [21, 42, 66, 94, 128, 165] };
-const PHASES = [['Indító 1', 1, 14], ['Indító 2', 15, 28], ['Nevelő 1', 29, 42], ['Nevelő 2', 43, 56]];
+// Erik 2026-12-06: Indító 1 az 1–4. hét 1,6 kg/madár, Indító 2 az 5–6. hét 2,2 kg/madár
+const PHASES = [['Indító 1', 1, 28], ['Indító 2', 29, 42]];
+const OLD_PHASES = 'Indító 1,1,14|Indító 2,15,28|Nevelő 1,29,42|Nevelő 2,43,56';
 const KEEP_WEEKS = 10;            // ennyi hétnyi napi bejegyzést tölt be (a lezárt rotációk archívumban maradnak)
 const CFG_WK = 999999;            // az állandó dokumentum „hete”, hogy ugyanaz a lekérdezés hozza
 const weekNo = (ms = Date.now()) => Math.floor(ms / DAY / 7);
@@ -121,8 +123,9 @@ function tables() {
     const weighings = R.cur('weigh').map(w => ({ stall_id: w.stall, date: w.date, sex: w.sex, avg_g: w.g, sample_n: w.n || 0, user_id: w.author, ts: w.ts }));
     const st = R.cur('settings')[0];
     const settings = { ...DEFAULT_SETTINGS, ...(st ? st.values : {}) };
+    if (settings.feed_w14_kg === 1.59) settings.feed_w14_kg = 1.6; if (settings.feed_w56_kg === 2.1) settings.feed_w56_kg = 2.2; // régi alapértékek frissítése
     const ph = R.cur('phases')[0];
-    const phases = (ph ? ph.list : PHASES.map(([name, from_day, to_day]) => ({ name, from_day, to_day }))).map((p, i) => ({ id: i + 1, ...p }));
+    const phases = (ph && ph.list.map(p => [p.name, p.from_day, p.to_day].join(',')).join('|') !== OLD_PHASES ? ph.list : PHASES.map(([name, from_day, to_day]) => ({ name, from_day, to_day }))).map((p, i) => ({ id: i + 1, ...p }));
     const gr = R.cur('growth')[0];
     const growth = gr ? gr.rows : [...GROWTH.M.map(([w, f], i) => ({ week: i + 1, sex: 'M', weight_kg: w, feed_week_kg: f })), ...GROWTH.F.map(([w, f], i) => ({ week: i + 1, sex: 'F', weight_kg: w, feed_week_kg: f }))];
     const doneMap = new Map(R.cur('done').map(d => [d.k, d]));
@@ -302,7 +305,8 @@ function feedPlan(T, rot, today) {
   const alive = { M: st.reduce((a, x) => a + x.placed_male, 0) - dead.reduce((a, e) => a + e.dead_male, 0), F: st.reduce((a, x) => a + x.placed_female, 0) - dead.reduce((a, e) => a + e.dead_female, 0) };
   const phaseOf = d => phases.find(p => d >= p.from_day && d <= p.to_day) || null, daily = [];
   for (let d = Math.max(day0, 1); d <= end; d++) { const p = phaseOf(d); daily.push({ day: d, date: addDays(rot.start_date, d), t: (alive.M * targetFeedDay(T, 'M', d) + alive.F * targetFeedDay(T, 'F', d)) / 1000, phase: p ? p.name : null }); }
-  const per_phase = phases.filter(p => p.from_day <= end).map(p => ({ ...p, start_date: addDays(rot.start_date, p.from_day), remaining_t: daily.filter(x => x.phase === p.name).reduce((a, x) => a + x.t, 0) }));
+  const perBird = (a, b) => { let m = 0, f = 0; for (let d = a; d <= b; d++) { m += targetFeedDay(T, 'M', d); f += targetFeedDay(T, 'F', d); } return { m, f }; };
+  const per_phase = phases.filter(p => p.from_day <= end).map(p => { const pb = perBird(p.from_day, Math.min(p.to_day, end)); return { ...p, start_date: addDays(rot.start_date, p.from_day), kg_bird: (alive.M * pb.m + alive.F * pb.f) / Math.max(alive.M + alive.F, 1), total_t: (alive.M * pb.m + alive.F * pb.f) / 1000, remaining_t: daily.filter(x => x.phase === p.name).reduce((a, x) => a + x.t, 0) }; });
   const stock = siloForecast(T, today).reduce((a, x) => a + (x.level_t || 0), 0);
   let left = stock, runout = null; for (const x of daily) { left -= x.t; if (left < 0) { runout = x.date; break; } }
   const next = phases.find(p => p.from_day > day0) || null;

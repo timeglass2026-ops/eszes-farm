@@ -1,4 +1,4 @@
-:root{color-scheme:dark;--bg:#141414;--ink:#e9c665;--mute:#a38c5a;--line:#2e2716;--card:#1c1a15;--green:#d9a92e;--greenbg:#2b2210;--straw:#f0c04a;--strawbg:#33290f;--red:#ff6b52;--redbg:#3a1410;--night:#8aa6dc;--info:#d9b56a;--infobg:#1d1910}
+:root{color-scheme:dark;--bg:#000;--ink:#e8c15c;--ink2:#f6dc8f;--mute:#9c8a5c;--line:#2a2418;--card:#0c0c0c;--green:#e2b33c;--greenbg:#0c0c0c;--straw:#e8c15c;--strawbg:#0c0c0c;--red:#ff6b52;--redbg:#1a0806;--night:#8aa6dc;--info:#c9a861;--infobg:#0c0c0c}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
@@ -116,3 +116,20 @@ h1,h2,h3,.top .t{color:#f3d27a}
 ::selection{background:#d9a92e;color:#0a0a0a}
 select.small{width:auto;padding:6px 8px;font-size:14px;min-height:36px}
 .sh.L{background:#2a3a2a;color:#cfe8b8}.sh.L.q{background:transparent;border:1px dashed #cfe8b8}
+
+/* tiszta fekete, arany: kártyák kerettel, nem sárgás háttérrel */
+.card,.kpi{border:1px solid var(--line)}
+.alert{border:1px solid var(--line);border-left:4px solid var(--red)}
+.alert.warn{border-left-color:var(--straw)}.alert.ok{border-left-color:#7fbf6a}.alert.info{border-left-color:var(--info)}
+.alert b,.kpi .v,h2,h3,.top .t{color:var(--ink2)}
+.alert span{color:#d8c48e}
+.kpi .d.dn{color:#7fbf6a}
+.btn{background:linear-gradient(180deg,#f3cf6a,#c99623);color:#000}
+.btn.sec{background:#000;border-color:#3a3120}
+input,select,textarea{background:#000;border-color:#3a3120}
+.box,.card,.kpi{background:#0a0a0a}
+.mood{background:#000}
+.nav,.top{background:rgba(0,0,0,.96);backdrop-filter:blur(8px)}
+.pill.owner,.pill.manager{background:#1a160c}
+table th{color:var(--mute);font-weight:600}
+.alert.warn,.alert.ok,.alert.info,.alert{border-top-color:var(--line);border-right-color:var(--line);border-bottom-color:var(--line)}
