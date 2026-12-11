@@ -20,6 +20,26 @@
 <body>
 <div id="app"><div class="boot"><img src="icons/cimer.jpg" alt="Eszes Farms"><p>Pulyka előnevelő telep</p><div class="dots"><i></i><i></i><i></i></div></div></div>
 <div id="toast" class="toast" role="status" hidden></div>
+<script>
+// Vészfék: ha az app nem indul el (hiba vagy 20 mp után is a töltőképernyő), megmutatja a hibát és ad egy javító gombot.
+(function () {
+  var errs = [];
+  function show(msg) {
+    var a = document.getElementById('app'); if (!a || !a.querySelector('.boot')) return;
+    a.innerHTML = '<div class="login" style="text-align:center"><img src="icons/cimer.jpg" alt="" style="max-width:160px"><div class="card" style="text-align:left;margin-top:20px"><b>Nem sikerült elindítani az appot</b><div class="muted" style="margin-top:6px">Nyomd meg a gombot: frissíti az appot és újraindítja. Az adataid megmaradnak.</div>' +
+      '<button class="btn w" id="fixbtn" style="margin-top:12px">Javítás és újraindítás</button><div class="muted" style="margin-top:10px;font-size:12px;overflow-wrap:anywhere">' + String(msg || '').replace(/[<>&]/g, '') + '</div></div></div>';
+    document.getElementById('fixbtn').onclick = function () {
+      var p = [];
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) p.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }));
+      if (window.caches) p.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }));
+      Promise.all(p).catch(function () {}).then(function () { location.replace(location.pathname + '?r=' + Date.now()); });
+    };
+  }
+  window.addEventListener('error', function (e) { errs.push((e.message || 'hiba') + (e.filename ? ' @ ' + e.filename.split('/').pop() + ':' + e.lineno : '')); setTimeout(function () { show(errs.join(' | ')); }, 3000); });
+  window.addEventListener('unhandledrejection', function (e) { var r = e.reason; errs.push(r && (r.message || r.code) || String(r)); setTimeout(function () { show(errs.join(' | ')); }, 3000); });
+  setTimeout(function () { show(errs.join(' | ') || 'Túl sokáig tölt (lassú net vagy régi tárolt fájlok).'); }, 20000);
+})();
+</script>
 <script type="module" src="main.js"></script>
 </body>
 </html>
