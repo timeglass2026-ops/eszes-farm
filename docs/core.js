@@ -791,6 +791,9 @@ function aiKey() { const r = resolve().cur('aikey')[0]; return r && r.key ? r.ke
 // az érvényes 'entry' rekord nyers mezői (vízóra, hőmérséklet stb. megtartásához)
 function R0entry(stallId, date) { const r = resolve().cur('entry').find(e => e.stall === stallId && e.date === date); if (!r) return null;
   const { ty, k, ts, _key, author, ...rest } = r; return rest; }
+const NI = { type: 'INTEGER', nullable: true };
+const SCAN_SCHEMA = { type: 'OBJECT', properties: { rows: { type: 'ARRAY', items: { type: 'OBJECT', properties: { date: { type: 'STRING', nullable: true }, day: NI,
+  stalls: { type: 'ARRAY', items: { type: 'OBJECT', properties: { male: NI, female: NI } } }, total: NI, unsure: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['stalls'] } } }, required: ['rows'] };
 const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 async function geminiRead(key, dataUrl, rot, stalls, today) {
   const cols = stalls.map((s, i) => `Bak ${i + 1}, Tojó ${i + 1} (${s.name})`).join('; ');
@@ -799,13 +802,15 @@ Olvasd ki az összes napi sort. Oszlopok általában: Dátum, nap (életnap), H�
 Csak az elhullás darabszámokat kérem istállónként; az összesen, létszám és százalék oszlopokat hagyd ki. Üres cella = null, a 0 az nulla.
 Ha a dátumból hiányzik az év, a rotáció évét használd. Ha bizonytalan vagy egy számban, tedd az unsure listába az oszlop nevét.
 Csak JSON-t adj vissza: {"rows":[{"date":"YYYY-MM-DD vagy null","day":szám vagy null,"stalls":[{"male":szám vagy null,"female":szám vagy null}],"total":szám vagy null,"unsure":["..."]}]}`;
-  const body = { contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: dataUrl.split(',')[1] } }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
+  const body = { contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: dataUrl.split(',')[1] } }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0, responseSchema: SCAN_SCHEMA } };
   let last = '';
-  for (const m of GEMINI_MODELS) {
+  const models = [...GEMINI_MODELS];
+  for (let mi = 0; mi < models.length; mi++) { const m = models[mi];
     let res; try { res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
     catch { throw new ApiError(503, 'Nincs internet, vagy a Google nem érhető el.'); }
     if (res.status === 404) { last = m; continue; }
-    if (res.status === 400 || res.status === 401 || res.status === 403) { const t = await res.text().catch(() => ''); throw bad(/API key|API_KEY|permission|UNAUTHENTICATED|ACCESS_TOKEN/i.test(t) || res.status === 401 ? 'A Gemini kulcs nem érvényes. Ellenőrizd a Beállításokban.' : 'A Google nem fogadta el a képet.'); }
+    if (res.status === 400 || res.status === 401 || res.status === 403) { const t = await res.text().catch(() => '');
+      if (res.status === 400 && body.generationConfig.responseSchema && /schema|generation_?config|Invalid JSON payload/i.test(t)) { delete body.generationConfig.responseSchema; mi--; continue; } throw bad(/API key|API_KEY|permission|UNAUTHENTICATED|ACCESS_TOKEN/i.test(t) || res.status === 401 ? 'A Gemini kulcs nem érvényes. Ellenőrizd a Beállításokban.' : 'A Google nem fogadta el a képet.'); }
     if (res.status === 429) throw new ApiError(429, 'Elérted a Gemini ingyenes percenkénti keretét. Várj egy percet, és próbáld újra.');
     if (!res.ok) throw new ApiError(502, 'A képfelismerés most nem sikerült, próbáld újra.');
     const j = await res.json(); const txt = (((j.candidates || [])[0] || {}).content || { parts: [] }).parts.map(p => p.text || '').join('');
@@ -813,6 +818,14 @@ Csak JSON-t adj vissza: {"rows":[{"date":"YYYY-MM-DD vagy null","day":szám vagy
     catch { throw new ApiError(502, 'Nem sikerült kiolvasni a táblázatot. Próbáld élesebb, egyenesebb képpel.'); }
   }
   throw new ApiError(502, 'Nem található használható Gemini modell (' + last + ').');
+}
+// istállónkénti bak/tojó értékek kiszedése, akárhogy adta vissza a modell
+function stallVals(r, n, toInt) {
+  const pick = (o, keys) => { for (const k of Object.keys(o || {})) if (keys.test(k)) return o[k]; return null; };
+  let arr = Array.isArray(r.stalls) ? r.stalls : r.stalls && typeof r.stalls === 'object' ? Object.values(r.stalls) : [];
+  const out = arr.slice(0, n).map(x => Array.isArray(x) ? { m: toInt(x[0]), f: toInt(x[1]) } : { m: toInt(pick(x, /^(male|bak|m|him|hím)$/i)), f: toInt(pick(x, /^(female|toj[oó]|f|nostenyi|nőstény)$/i)) });
+  if (!out.some(v => v.m != null || v.f != null)) for (let i = 0; i < n; i++) out[i] = { m: toInt(pick(r, new RegExp('^(bak|male|m)[ _]?' + (i + 1) + '$', 'i'))), f: toInt(pick(r, new RegExp('^(toj[oó]|female|f)[ _]?' + (i + 1) + '$', 'i'))) };
+  return out;
 }
 // a kiolvasott sorok összevetése a már rögzített napokkal + elemzés korcsoport szerint
 function scanPreview(T, rot, stalls, raw, today) {
@@ -826,7 +839,7 @@ function scanPreview(T, rot, stalls, raw, today) {
     if (!date && day != null) date = addDays(rot.start_date, day);
     if (date && day != null && diffDays(date, rot.start_date) !== day && addDays(rot.start_date, day) <= today) date = addDays(rot.start_date, day); // az életnap a megbízhatóbb
     if (!date) continue; if (date <= rot.start_date || date > today) { outside.push(date); continue; }
-    byDate.set(date, { date, vals: (Array.isArray(r.stalls) ? r.stalls : []).slice(0, stalls.length).map(x => ({ m: toInt(x && x.male), f: toInt(x && x.female) })), total: toInt(r.total), unsure: Array.isArray(r.unsure) ? r.unsure.map(String).slice(0, 6) : [] }); }
+    byDate.set(date, { date, vals: stallVals(r, stalls.length, toInt), total: toInt(r.total), unsure: Array.isArray(r.unsure) ? r.unsure.map(String).slice(0, 6) : [] }); }
   const rows = [];
   let alive = stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0);
   const lastDay = Math.min(diffDays(today, rot.start_date), T.settings.rearing_days || 42);
@@ -843,7 +856,7 @@ function scanPreview(T, rot, stalls, raw, today) {
       rows.push({ date, day: d, cells, sum, rate: Math.round(rate * 10000) / 100, level, in_photo: !!got, total_ok: totalOk, unsure: got ? got.unsure : [] });
     alive -= sum; }
   const cnt = st => rows.reduce((a, r) => a + r.cells.filter(c => c.status === st).length, 0);
-  return { stalls: stalls.map(s => ({ id: s.id, name: s.name })), rows, read_days: byDate.size, outside: outside.sort(), summary: { new: cnt('új'), same: cnt('egyezik'), diff: cnt('eltér'), missing: cnt('hiányzik') } };
+  return { raw: JSON.stringify(raw).slice(0, 4000), rot_start: rot.start_date, stalls: stalls.map(s => ({ id: s.id, name: s.name })), rows, read_days: byDate.size, outside: outside.sort(), summary: { new: cnt('új'), same: cnt('egyezik'), diff: cnt('eltér'), missing: cnt('hiányzik') } };
 }
 async function api(path, opt = {}) {
   const method = opt.method || 'GET', b = opt.body || {};

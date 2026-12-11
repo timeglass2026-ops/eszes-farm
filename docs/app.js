@@ -289,6 +289,7 @@ function scanResult(res, file) {
     ${res.rows.length ? `<div class="scx"><table class="sct"><thead><tr><th>Nap</th>${res.stalls.map(s => `<th>${esc(s.name)}<br><small>bak/tojó</small></th>`).join('')}<th>Össz.</th></tr></thead><tbody>
     ${res.rows.map(r => `<tr><td><b>${r.day}.</b> <small>${huDate(r.date)}</small>${r.unsure.length ? '<br><small class="td">bizonytalan</small>' : ''}${!r.total_ok ? '<br><small class="td">összesen nem egyezik</small>' : ''}</td>${r.cells.map((c, i) => cell(r, c, i)).join('')}<td class="${r.level === 'red' ? 'lr' : r.level === 'warn' ? 'lw' : ''}">${r.sum}<br><small>${String(r.rate).replace('.', ',')}%</small></td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">Nem találtam napi sort a képen. Próbáld élesebb, egyenesebb fotóval.</div>'}
+    <details style="margin:6px 0"><summary class="muted" style="font-size:12px">Részletek (rotáció kezdete: ${esc(huDate(res.rot_start))})</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:200px;overflow:auto">${esc(res.raw)}</pre></details>
     <p class="muted" style="font-size:12px">Piros: a korcsoportban eddigi legrosszabbnál is több; sárga: a szokásosnál (90%) több.</p>
     <div class="acts"><button class="btn grow" id="scok">Beírás</button><button class="btn sec" id="scx">Mégse</button></div></div>`;
   document.body.appendChild(d);
