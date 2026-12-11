@@ -33,8 +33,8 @@ const CFG_WK = 999999;            // az állandó dokumentum „hete”, hogy ug
 const weekNo = (ms = Date.now()) => Math.floor(ms / DAY / 7);
 const EMAIL_DOMAIN = '@eszes-farm.app';
 const NTFY = 'https://ntfy.sh/';
-const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'move', 'pushok', 'leave', 'leaveok', 'vet', 'feeddel', 'cleancyc', 'cleanck', 'crew', 'ship'];
-const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move', 'med', 'leaveok', 'vet', 'feeddel', 'cleancyc', 'crew', 'ship'];
+const CONFIG_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'move', 'pushok', 'leave', 'leaveok', 'vet', 'feeddel', 'cleancyc', 'cleanck', 'crew', 'ship', 'aikey'];
+const MGR_TYPES = ['rot', 'silodef', 'settings', 'phases', 'growth', 'arch', 'task', 'shift', 'move', 'med', 'leaveok', 'vet', 'feeddel', 'cleancyc', 'crew', 'ship', 'aikey'];
 // elhullási riasztás: életkor-sávok, a határokat a korábbi rotációk adataiból számolja
 const MORT_BANDS = [[1, 3], [4, 7], [8, 14], [15, 21], [22, 28], [29, 35], [36, 999]];
 const MORT_MIN = 3; // ennél kevesebb elhullásra nem riaszt
@@ -644,6 +644,64 @@ async function setConfig(next) {
   try { await S.F.setDoc(S.F.doc(S.db, 'config', 'main'), next); } catch (e) { fail(e); }
 }
 
+function aiKey() { const r = resolve().cur('aikey')[0]; return r && r.key ? r.key : ''; }
+// az érvényes 'entry' rekord nyers mezői (vízóra, hőmérséklet stb. megtartásához)
+function R0entry(stallId, date) { const r = resolve().cur('entry').find(e => e.stall === stallId && e.date === date); if (!r) return null;
+  const { ty, k, ts, _key, author, ...rest } = r; return rest; }
+const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+async function geminiRead(key, dataUrl, rot, stalls, today) {
+  const cols = stalls.map((s, i) => `Bak ${i + 1}, Tojó ${i + 1} (${s.name})`).join('; ');
+  const prompt = `Ez egy pulyka előnevelő telep kézzel vagy géppel írt elhullási naplójának fényképe (magyar). A rotáció ${rot.start_date} napon kezdődött (0. nap), ma ${today} van.
+Olvasd ki az összes napi sort. Oszlopok általában: Dátum, nap (életnap), Hét, ${cols}, összesen, létszám, %. Bak = hím, Tojó = nőstény.
+Csak az elhullás darabszámokat kérem istállónként; az összesen, létszám és százalék oszlopokat hagyd ki. Üres cella = null, a 0 az nulla.
+Ha a dátumból hiányzik az év, a rotáció évét használd. Ha bizonytalan vagy egy számban, tedd az unsure listába az oszlop nevét.
+Csak JSON-t adj vissza: {"rows":[{"date":"YYYY-MM-DD vagy null","day":szám vagy null,"stalls":[{"male":szám vagy null,"female":szám vagy null}],"total":szám vagy null,"unsure":["..."]}]}`;
+  const body = { contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: dataUrl.split(',')[1] } }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
+  let last = '';
+  for (const m of GEMINI_MODELS) {
+    let res; try { res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+    catch { throw new ApiError(503, 'Nincs internet, vagy a Google nem érhető el.'); }
+    if (res.status === 404) { last = m; continue; }
+    if (res.status === 400 || res.status === 401 || res.status === 403) { const t = await res.text().catch(() => ''); throw bad(/API key|API_KEY|permission/i.test(t) ? 'A Gemini kulcs nem érvényes. Ellenőrizd a Beállításokban.' : 'A Google nem fogadta el a képet.'); }
+    if (res.status === 429) throw new ApiError(429, 'Elérted a Gemini ingyenes percenkénti keretét. Várj egy percet, és próbáld újra.');
+    if (!res.ok) throw new ApiError(502, 'A képfelismerés most nem sikerült, próbáld újra.');
+    const j = await res.json(); const txt = (((j.candidates || [])[0] || {}).content || { parts: [] }).parts.map(p => p.text || '').join('');
+    try { const o = JSON.parse(txt.replace(/^```(json)?|```$/g, '').trim()); return Array.isArray(o) ? o : (o.rows || []); }
+    catch { throw new ApiError(502, 'Nem sikerült kiolvasni a táblázatot. Próbáld élesebb, egyenesebb képpel.'); }
+  }
+  throw new ApiError(502, 'Nem található használható Gemini modell (' + last + ').');
+}
+// a kiolvasott sorok összevetése a már rögzített napokkal + elemzés korcsoport szerint
+function scanPreview(T, rot, stalls, raw, today) {
+  const yr = rot.start_date.slice(0, 4), norms = mortNorms(T).bands, byDate = new Map();
+  const toInt = v => { const x = Number(String(v ?? '').replace(/[^\d]/g, '')); return v == null || v === '' || !Number.isFinite(x) ? null : Math.round(x); };
+  for (const r of raw) { if (!r || typeof r !== 'object') continue;
+    let date = typeof r.date === 'string' ? r.date.trim().replace(/\./g, '-').replace(/-$/, '') : null;
+    if (date && /^\d{1,2}-\d{1,2}$/.test(date)) date = yr + '-' + date;
+    if (date) { const m = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/); date = m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : null; }
+    const day = toInt(r.day);
+    if (!date && day != null) date = addDays(rot.start_date, day);
+    if (date && day != null && diffDays(date, rot.start_date) !== day && addDays(rot.start_date, day) <= today) date = addDays(rot.start_date, day); // az életnap a megbízhatóbb
+    if (!date || date <= rot.start_date || date > today) continue;
+    byDate.set(date, { date, vals: (Array.isArray(r.stalls) ? r.stalls : []).slice(0, stalls.length).map(x => ({ m: toInt(x && x.male), f: toInt(x && x.female) })), total: toInt(r.total), unsure: Array.isArray(r.unsure) ? r.unsure.map(String).slice(0, 6) : [] }); }
+  const rows = [];
+  let alive = stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0);
+  const lastDay = Math.min(diffDays(today, rot.start_date), T.settings.rearing_days || 42);
+  for (let d = 1; d <= lastDay; d++) { const date = addDays(rot.start_date, d), got = byDate.get(date);
+    const cells = stalls.map((s, i) => { const e = T.entries.find(x => x.stall_id === s.id && x.date === date), v = got && got.vals[i];
+      const m = v ? v.m : null, f = v ? v.f : null, has = m != null || f != null, ex = e ? { m: e.dead_male, f: e.dead_female } : null;
+      const status = !has ? (ex ? 'megvan' : stallCount(T, s, date) <= 0 ? 'üres' : 'hiányzik') : !ex ? 'új' : (ex.m === (m ?? 0) && ex.f === (f ?? 0)) ? 'egyezik' : 'eltér';
+      return { stall_id: s.id, stall: s.name, read_m: m, read_f: f, old_m: ex ? ex.m : null, old_f: ex ? ex.f : null, status }; });
+    const sum = cells.reduce((a, c) => a + ((c.read_m != null || c.read_f != null) ? (c.read_m || 0) + (c.read_f || 0) : (c.old_m || 0) + (c.old_f || 0)), 0);
+    const band = norms[bandOf(d)] || {}, rate = alive > 0 ? sum / alive : 0;
+    const level = band.max != null && rate > band.max ? 'red' : band.p90 != null && rate > band.p90 ? 'warn' : '';
+    const totalOk = !got || got.total == null || got.total === cells.reduce((a, c) => a + (c.read_m || 0) + (c.read_f || 0), 0);
+    if (got || cells.some(c => c.status === 'hiányzik' || c.status === 'megvan'))
+      rows.push({ date, day: d, cells, sum, rate: Math.round(rate * 10000) / 100, level, in_photo: !!got, total_ok: totalOk, unsure: got ? got.unsure : [] });
+    alive -= sum; }
+  const cnt = st => rows.reduce((a, r) => a + r.cells.filter(c => c.status === st).length, 0);
+  return { stalls: stalls.map(s => ({ id: s.id, name: s.name })), rows, read_days: byDate.size, summary: { new: cnt('új'), same: cnt('egyezik'), diff: cnt('eltér'), missing: cnt('hiányzik') } };
+}
 async function api(path, opt = {}) {
   const method = opt.method || 'GET', b = opt.body || {};
   const [p, qs] = path.split('?'); const q = Object.fromEntries(new URLSearchParams(qs || ''));
@@ -862,6 +920,26 @@ async function api(path, opt = {}) {
   if (R('POST', /^\/clean$/)) { needMgr(); await put('cleancyc', 'cc' + Date.now().toString(36), { start: vDate(b.start || n.date), note: vStr(b.note, 'Megjegyzés', 200) }); return { ok: true }; }
   if (method === 'PUT' && seg[0] === 'clean') { if (!roleOf(S.myId)) throw forbid('Még nincs szerepköröd.'); const cyc = T.cleanCyc.find(c => c.id === seg[1]); if (!cyc || !CLEAN_STEPS.some(x => x[0] === seg[2])) throw new ApiError(404, 'Nincs ilyen lépés.');
     await put('cleanck', cyc.id + '|' + seg[2], { done: !!b.done, note: vStr(b.note, 'Megjegyzés', 200) }); return { ok: true }; }
+  // elhullási napló beolvasása fényképről (ingyenes Google Gemini kulccsal), előnézet, majd beírás a napokba
+  if (R('GET', /^\/scan\/key$/)) { needMgr(); const k = aiKey(); return { set: !!k, hint: k ? '…' + k.slice(-4) : '' }; }
+  if (R('PUT', /^\/scan\/key$/)) { needMgr(); const key = String(b.key || '').trim(); if (key && !/^[A-Za-z0-9_\-]{20,80}$/.test(key)) throw bad('Hibás kulcs. A Google AI Studio-ban kapott kulcsot másold be egészben.');
+    await put('aikey', 'x', { key }); return { ok: true }; }
+  if (R('POST', /^\/scan$/)) { needMgr(); const rot = activeRot(T); if (!rot) throw bad('Nincs aktív rotáció.');
+    const key = aiKey(); if (!key) throw bad('Előbb add meg a Gemini kulcsot (Beállítások › Napló beolvasása).');
+    const img = String(b.data || ''); if (!/^data:image\/jpeg;base64,/.test(img)) throw bad('Hibás kép.');
+    const stalls = T.stalls.filter(x => x.rotation_id === rot.id).sort((a, c) => a.name.localeCompare(c.name, 'hu'));
+    const raw = await geminiRead(key, img, rot, stalls, n.date);
+    return scanPreview(T, rot, stalls, raw, n.date); }
+  if (R('POST', /^\/scan\/apply$/)) { needMgr(); const rot = activeRot(T); if (!rot) throw bad('Nincs aktív rotáció.');
+    const list = Array.isArray(b.rows) ? b.rows : []; if (!list.length || list.length > 400) throw bad('Nincs beírandó sor.');
+    let done = 0;
+    for (const x of list) { const stall = T.stalls.find(s => s.id === x.stall_id && s.rotation_id === rot.id); if (!stall) continue;
+      const date = vDate(x.date); if (date < rot.start_date || date > n.date) continue;
+      const old = R0entry(x.stall_id, date), cap = Math.max(stallCount(T, stall, date), 1);
+      const dm = vInt(x.dead_male ?? 0, 'Elhullás bak', 0, cap), df = vInt(x.dead_female ?? 0, 'Elhullás tojó', 0, cap);
+      // a többi mező (vízóra, hőmérséklet, megjegyzés) megmarad
+      await put('entry', stall.id + '@' + date, { ...(old || {}), stall: stall.id, date, dm, df, note: old && old.note ? old.note : 'Fotóról beolvasva' }); done++; }
+    return { ok: true, count: done }; }
   // fotók: a kép külön dokumentumba kerül, csak megnyitáskor töltődik le
   if (R('GET', /^\/photos$/)) { const date = q.date ? vDate(q.date) : null; return T.photos.filter(x => !date || x.date === date).sort((a, b) => b.ts - a.ts).slice(0, 60).map(x => ({ ...x, user_name: nameOf(x.user_id), stall_name: (T.stalls.find(s => s.id === x.stall_id) || {}).name || '' })); }
   if (R('POST', /^\/photos$/)) { if (!roleOf(S.myId)) throw forbid('Még nincs szerepköröd.');
@@ -869,7 +947,13 @@ async function api(path, opt = {}) {
     const date = vDate(b.date || n.date); canWrite(null, date);
     const id = 'ph' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     try { await S.F.setDoc(S.F.doc(S.db, 'ev', id + '_' + S.myId), { author: S.myId, wk: -1, img, date }); } catch (e) { fail(e); }
-    await put('photo', id, { date, stall: vStr(b.stall, 'Istálló', 80), note: vStr(b.note, 'Megjegyzés', 200) }); return { ok: true, id }; }
+    const stall = vStr(b.stall, 'Istálló', 80), note = vStr(b.note, 'Megjegyzés', 200);
+    await put('photo', id, { date, stall, note });
+    // bárki csatol képet: a telepvezetők és a tulajok értesítést kapnak (a feltöltő maga nem)
+    const sn = (T.stalls.find(s => s.id === stall) || {}).name || '';
+    for (const [pid, p] of Object.entries(S.config.people || {})) if (pid !== S.myId && p.active !== false && ['owner', 'manager'].includes(roleOf(pid)))
+      ntfy(p.topic, '📷 Új fotó: ' + nameOf(S.myId), `${hd(date)}${sn ? ' · ' + sn : ''}${note ? ' · ' + note : ''}. Megnézheted a Rögzítés oldalon, ezen a napon.`, null, ['camera']).catch(() => {});
+    return { ok: true, id }; }
   if (method === 'GET' && seg[0] === 'photo') { const ph = T.photos.find(x => x.id === seg[1]); if (!ph) throw new ApiError(404, 'Nincs ilyen kép.');
     const key = 'img:' + ph.id; if (!S.imgs) S.imgs = new Map(); if (S.imgs.has(key)) return S.imgs.get(key);
     try { const d = await S.F.getDoc(S.F.doc(S.db, 'ev', ph.id + '_' + ph.user_id)); const r = { img: d.exists() ? d.data().img : null }; S.imgs.set(key, r); return r; } catch (e) { fail(e); } }
@@ -890,7 +974,7 @@ async function archive(T, rot) {
   let rep = null; try { rep = report(T, rot.id, nowParts().date); } catch (e) { console.warn(e); }
   await put('arch', rot.id, { data: { name: rot.name, start: rot.start_date, placed_male: s.placed_male, placed_female: s.placed_female, days, report: rep } });
 }
-const TYN = { entry: 'napi rögzítés', farm: 'telep napi adat', siloread: 'silókészlet', weigh: 'súlymérés', task: 'feladat', done: 'feladat', shift: 'beosztás', mood: 'napi hangulat', rot: 'rotáció', activerot: 'aktív rotáció', silodef: 'siló', settings: 'beállítás', phases: 'takarmányfázisok', growth: 'célgörbe', arch: 'rotáció archiválva', move: 'áthordás', med: 'vitamin / gyógyszer kiírás', vet: 'állatorvosi napló', feeddel: 'takarmányszállítás', cleancyc: 'takarítás indítása', cleanck: 'takarítási lépés', photo: 'fotó', pushok: 'értesítés beállítva', leave: 'szabadságkérés', leaveok: 'szabadság döntés' };
+const TYN = { aikey: 'Gemini kulcs', entry: 'napi rögzítés', farm: 'telep napi adat', siloread: 'silókészlet', weigh: 'súlymérés', task: 'feladat', done: 'feladat', shift: 'beosztás', mood: 'napi hangulat', rot: 'rotáció', activerot: 'aktív rotáció', silodef: 'siló', settings: 'beállítás', phases: 'takarmányfázisok', growth: 'célgörbe', arch: 'rotáció archiválva', move: 'áthordás', med: 'vitamin / gyógyszer kiírás', vet: 'állatorvosi napló', feeddel: 'takarmányszállítás', cleancyc: 'takarítás indítása', cleanck: 'takarítási lépés', photo: 'fotó', pushok: 'értesítés beállítva', leave: 'szabadságkérés', leaveok: 'szabadság döntés' };
 function auditRow(x) {
   const r = x.r, d = {};
   const stallName = id => (tables().stalls.find(s => s.id === id) || {}).name || id;

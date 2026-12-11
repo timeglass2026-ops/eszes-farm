@@ -253,3 +253,18 @@ ul.wl{margin:8px 0 0;padding-left:18px;font-size:15px;line-height:1.45}ul.wl li{
   .rep *{color:#000!important;background:transparent!important;border-color:#bbb!important}
   .kpis{break-inside:avoid}.wk{border:1px solid #bbb!important}
 }
+/* napló beolvasása fotóról */
+.lb.scan{justify-content:flex-start;overflow:auto}
+.scw{width:100%;max-width:760px;max-height:calc(100vh - 32px);overflow:auto}
+.scx{overflow-x:auto;margin:8px 0}
+.sct{border-collapse:collapse;width:100%;font-size:14px}
+.sct th,.sct td{border-bottom:1px solid #2a2a2a;padding:6px 4px;text-align:center;vertical-align:middle;white-space:nowrap}
+.sct th:first-child,.sct td:first-child{text-align:left}
+.sct small{display:block;opacity:.7;font-size:11px}
+.sct .sci{width:44px;padding:4px;font-size:14px;text-align:center;display:inline-block}
+.sct .scl{display:inline-block;margin-right:4px;vertical-align:middle}
+.sct td.sn{background:rgba(70,160,90,.16)}
+.sct td.sd{background:rgba(220,150,40,.18)}
+.sct td.sm{background:rgba(200,55,31,.14)}
+.tn{color:#7fd08f}.td{color:#f0b24a}.ts{opacity:.75}.tm{color:#ef8a76}
+.sct td.lr{color:#ff7a66;font-weight:600}.sct td.lw{color:#f0b24a;font-weight:600}

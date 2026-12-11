@@ -167,8 +167,50 @@ async function openPhoto(id, meta) { const r = await api('/photo/' + id).catch((
   document.body.appendChild(d); d.querySelector('#phx').onclick = () => d.remove(); d.onclick = e => { if (e.target === d) d.remove(); };
   const del = d.querySelector('#phdel'); if (del) del.onclick = async () => { try { await api('/photo/' + id, { method: 'DELETE' }); d.remove(); toast('Fotó törölve'); route(true); } catch (e) { toast(e.message, true); } }; }
 // kép kicsinyítése, hogy beférjen az ingyenes adatbázisba (kb. 100–300 kB)
-function shrink(file) { return new Promise((ok, no) => { const im = new Image(), u = URL.createObjectURL(file); im.onload = () => { let w = im.naturalWidth, h = im.naturalHeight; const m = 1280, k = Math.min(1, m / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
-  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(im, 0, 0, w, h); URL.revokeObjectURL(u); let q = .7, out = c.toDataURL('image/jpeg', q); while (out.length > 600000 && q > .3) { q -= .1; out = c.toDataURL('image/jpeg', q); } ok(out); }; im.onerror = () => no(new Error('A képet nem sikerült beolvasni.')); im.src = u; }); }
+function shrink(file, m = 1280, lim = 600000) { return new Promise((ok, no) => { const im = new Image(), u = URL.createObjectURL(file); im.onload = () => { let w = im.naturalWidth, h = im.naturalHeight; const k = Math.min(1, m / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
+  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(im, 0, 0, w, h); URL.revokeObjectURL(u); let q = .7, out = c.toDataURL('image/jpeg', q); while (out.length > lim && q > .3) { q -= .1; out = c.toDataURL('image/jpeg', q); } ok(out); }; im.onerror = () => no(new Error('A képet nem sikerült beolvasni.')); im.src = u; }); }
+
+// ---------- elhullási napló beolvasása fényképről (vezetőknek) ----------
+async function scanBox(el) { if (!el) return; let k; try { k = await api('/scan/key'); } catch { return; }
+  const keyForm = `<form id="sck" style="margin-top:8px"><p class="muted">Egyszer kell egy ingyenes Google Gemini kulcs: nyisd meg az <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> oldalt, jelentkezz be Google-fiókkal, „Create API key”, és másold ide. Fizetni nem kell.</p>
+    <div class="fields"><label class="f">Gemini kulcs<input name="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza…" required></label></div><button class="btn small" style="margin-top:8px">Kulcs mentése</button></form>`;
+  el.innerHTML = `<details class="box" ${k.set ? '' : ''}><summary><b>${ic('cam')}Elhullási napló beolvasása fotóról</b></summary>
+    <p class="muted">Fényképezd le a papír naplót (egyenesen, jó fényben, az egész táblázat látsszon). Az app kiolvassa a napokat istállónként, összeveti a már rögzítettekkel, és jóváhagyás után beírja.</p>
+    ${k.set ? `<div class="acts"><label class="btn grow" style="cursor:pointer">${ic('cam')}Fotó a naplóról<input type="file" accept="image/*" id="scf" hidden></label></div>
+      <p class="muted" style="margin-top:6px">Gemini kulcs: ${esc(k.hint)} · <a href="#" id="sckc">módosítás</a></p><div id="sckw" hidden>${keyForm}</div>` : keyForm}</details>`;
+  const kf = el.querySelector('#sck'); if (kf) kf.onsubmit = async e => { e.preventDefault(); try { await api('/scan/key', { method: 'PUT', body: { key: kf.elements.key.value } }); toast('Kulcs elmentve'); scanBox(el).then(() => { const dd = el.querySelector('details'); if (dd) dd.open = true; }); } catch (er) { toast(er.message, true); } };
+  const kc = el.querySelector('#sckc'); if (kc) kc.onclick = e => { e.preventDefault(); el.querySelector('#sckw').hidden = false; };
+  const f = el.querySelector('#scf'); if (f) f.onchange = async () => { const file = f.files[0]; f.value = ''; if (!file) return;
+    const wait = document.createElement('div'); wait.className = 'lb'; wait.innerHTML = '<div class="card" style="max-width:320px;text-align:center"><b>Napló olvasása…</b><p class="muted">A kép feldolgozása 10–30 másodperc.</p><div class="dots"><i></i><i></i><i></i></div></div>'; document.body.appendChild(wait);
+    try { const big = await shrink(file, 2200, 3500000); const res = await api('/scan', { method: 'POST', body: { data: big } }); wait.remove(); scanResult(res, file); }
+    catch (e) { wait.remove(); toast(e.message, true); } }; }
+function scanResult(res, file) {
+  const sm = res.summary, st = { 'új': 'sn', 'egyezik': 'ss', 'eltér': 'sd', 'hiányzik': 'sm', 'megvan': 'ss' };
+  const cell = (r, c, i) => { const has = c.read_m != null || c.read_f != null, edit = c.status === 'új' || c.status === 'eltér' || c.status === 'hiányzik';
+    const inp = (n, v) => `<input type="number" inputmode="numeric" min="0" class="sci" data-n="${n}" value="${v ?? ''}" placeholder="–">`;
+    return `<td class="${st[c.status] || ''}">${edit ? `<label class="scl"><input type="checkbox" data-sc="${r.date}|${c.stall_id}" ${c.status === 'új' ? 'checked' : ''}></label>${inp('m', has ? c.read_m : null)}/${inp('f', has ? c.read_f : null)}` : (c.status === 'üres' ? '<small>üres istálló</small>' : `${c.old_m ?? '–'}/${c.old_f ?? '–'}`)}
+      ${c.status === 'eltér' ? `<small>eddig ${c.old_m}/${c.old_f}</small>` : ''}${c.status === 'hiányzik' ? '<small>a képen sincs</small>' : ''}</td>`; };
+  const d = document.createElement('div'); d.className = 'lb scan';
+  d.innerHTML = `<div class="card scw"><h3>Beolvasott napló</h3>
+    <p>${res.read_days} napot olvastam ki. <b class="tn">${sm.new} új</b> · <span class="ts">${sm.same} egyezik</span> · <b class="td">${sm.diff} eltér</b> · <span class="tm">${sm.missing} hiányzik</span></p>
+    <p class="muted">Ellenőrizd a számokat, és javítsd, ha rosszul olvasta. Bepipálva csak az kerül be, amit jelöltél (bak/tojó). Az eltérőknél a régi érték marad, ha nem pipálod be.</p>
+    ${res.rows.length ? `<div class="scx"><table class="sct"><thead><tr><th>Nap</th>${res.stalls.map(s => `<th>${esc(s.name)}<br><small>bak/tojó</small></th>`).join('')}<th>Össz.</th></tr></thead><tbody>
+    ${res.rows.map(r => `<tr><td><b>${r.day}.</b> <small>${huDate(r.date)}</small>${r.unsure.length ? '<br><small class="td">bizonytalan</small>' : ''}${!r.total_ok ? '<br><small class="td">összesen nem egyezik</small>' : ''}</td>${r.cells.map((c, i) => cell(r, c, i)).join('')}<td class="${r.level === 'red' ? 'lr' : r.level === 'warn' ? 'lw' : ''}">${r.sum}<br><small>${String(r.rate).replace('.', ',')}%</small></td></tr>`).join('')}
+    </tbody></table></div>` : '<div class="empty">Nem találtam napi sort a képen. Próbáld élesebb, egyenesebb fotóval.</div>'}
+    <p class="muted" style="font-size:12px">Piros: a korcsoportban eddigi legrosszabbnál is több; sárga: a szokásosnál (90%) több.</p>
+    <div class="acts"><button class="btn grow" id="scok">Beírás</button><button class="btn sec" id="scx">Mégse</button></div></div>`;
+  document.body.appendChild(d);
+  const cnt = () => { const n = d.querySelectorAll('[data-sc]:checked').length; d.querySelector('#scok').textContent = n ? `Beírás (${n} mező)` : 'Csak a fotó mentése'; };
+  d.querySelectorAll('[data-sc]').forEach(c => c.onchange = cnt); d.querySelectorAll('.sci').forEach(i => i.oninput = () => { const c = i.closest('td').querySelector('[data-sc]'); if (c) { c.checked = true; cnt(); } }); cnt();
+  d.querySelector('#scx').onclick = () => d.remove();
+  d.querySelector('#scok').onclick = async e => { const b = e.target; b.disabled = true;
+    const rows = [...d.querySelectorAll('[data-sc]:checked')].map(c => { const [date, stall_id] = c.dataset.sc.split('|'), td = c.closest('td'); const v = n => Number(td.querySelector(`[data-n="${n}"]`).value || 0); return { date, stall_id, dead_male: v('m'), dead_female: v('f') }; });
+    try { let n = 0; if (rows.length) n = (await api('/scan/apply', { method: 'POST', body: { rows } })).count;
+      // a fotó csatolmányként is megmarad (erről a telepvezető és a tulajok értesítést kapnak)
+      try { const small = await shrink(file); await api('/photos', { method: 'POST', body: { data: small, date: S.boot.today, stall: '', note: `Elhullási napló fotó${n ? ', ' + n + ' mező beírva' : ''}` } }); } catch { /* a beírás ettől még megvan */ }
+      d.remove(); toast(n ? `✓ ${n} mező beírva` : 'Fotó elmentve'); route(true); }
+    catch (er) { toast(er.message, true); b.disabled = false; } };
+}
 
 // ---------- Köszöntő, hangulat ----------
 const MOODS = [[5, '😄', 'Remekül'], [4, '🙂', 'Jól'], [3, '😐', 'Átlagosan'], [2, '😕', 'Fáradtan'], [1, '😣', 'Rosszul']];
@@ -310,6 +352,7 @@ async function vRog() {
   ${d.stalls.length ? `<div class="tabs" id="rt">${tabs.map(([k, l]) => `<button type="button" data-t="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>` : '<div class="empty">Nincs aktív rotáció.</div>'}
   ${d.stalls.length ? sec('ist', `${live.map(stallForm).join('')}
     ${empty.length ? `<div class="card muted" style="margin-top:10px">${empty.map(s => esc(s.name)).join(', ')}: még üres. Az áthordás után itt lehet rögzíteni.</div>` : ''}
+    ${!worker ? '<div id="scanbox"></div>' : ''}
     <div id="phr"></div>
     ${!worker && d.stalls.length > 1 ? `<details class="box" ${d.moves.length ? '' : 'open'}><summary><b>${ic('move')}Áthordás istállók között</b></summary>
     ${d.moves.map(m => `<div class="row log"><div class="grow">${huDate(m.date)}: <b>${esc(m.from_name)} → ${esc(m.to_name)}</b> <span class="muted">${num(m.m)} bak, ${num(m.f)} tojó · ${esc(m.user_name)}</span></div><button type="button" class="btn sec small" data-mvdel="${m.id}">Törlés</button></div>`).join('')}
@@ -366,6 +409,7 @@ async function vRog() {
     send(f, `/entries/${f.dataset.stall}/${date}`, 'PUT', { dead_male: val(f, 'dead_male') || 0, dead_female: val(f, 'dead_female') || 0, water_meter: val(f, 'water_meter'), note: val(f, 'note'),
       temp_am: val(f, 'temp_am'), temp_pm: val(f, 'temp_pm'), temp_min: val(f, 'temp_min'), hum: val(f, 'hum'), causes: [...f.querySelectorAll('[name=ca]:checked')].map(x => x.value) }); });
   photoStrip($('#phr'), date, 'Fotók ezen a napon');
+  scanBox($('#scanbox'));
   document.querySelectorAll('[data-phs]').forEach(inp => inp.onchange = async () => { const file = inp.files[0]; if (!file) return;
     try { toast('Kép feltöltése…'); const data = await shrink(file); await api('/photos', { method: 'POST', body: { data, date, stall: inp.dataset.phs, note: inp.closest('form').elements.note.value } }); toast('Fotó mentve'); route(true); }
     catch (e) { toast(e.message, true); } });
