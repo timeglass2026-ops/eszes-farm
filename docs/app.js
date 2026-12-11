@@ -979,12 +979,13 @@ async function vHeti() {
   if (!isMgr()) return shell('<h2>Heti jelentés</h2><div class="empty">Ezt csak a tulaj és a telepvezető látja.</div>');
   const rots = (await api('/rotations')).filter(r => r.stalls), rid = S.hrot && rots.some(r => r.id === S.hrot) ? S.hrot : (rots.find(r => r.active) || rots[0] || {}).id;
   if (!rid) return shell('<h2>Heti jelentés</h2><div class="empty">Még nincs rotáció.</div>');
+  const info = await api('/report-info');
   let r = await api('/week-report?rot=' + encodeURIComponent(rid) + '&week=' + encodeURIComponent(S.hweek || ''));
   if (S.hweek && S.hweek !== 'all' && !r.weeks.some(w => String(w.week) === String(S.hweek))) { S.hweek = ''; r = await api('/week-report?rot=' + encodeURIComponent(rid)); }
   if (!S.hweek) { const dn = r.weeks.filter(w => w.done).slice(-1)[0]; if (dn && r.rotation.active && dn.week !== r.sel.week) r = await api('/week-report?rot=' + encodeURIComponent(rid) + '&week=' + dn.week); }
   const sm = r.summary, wk = r.all ? 'all' : String(r.sel.week), k = r.kpis[0] || {}, kv = (l, v, d) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="d">${d || ''}</div></div>`;
   shell(`<h2>Heti jelentés</h2>
-  <p class="muted">Excel-fájl a hét minden adatával: napi elhullás, víz, klíma, gáz, súly, takarmány, állatorvos, feladatok.${r.owner ? ' A költségek csak a tulaj fájljában szerepelnek.' : ''}</p>
+  <p class="muted">A heti jelentés a telep nyomtatványa szerint készül, minden lezárt hét után értesítést kaptok róla. A részletes Excelben a hét minden adata benne van.${r.owner ? ' A költségek csak a tulaj fájljában szerepelnek.' : ''}</p>
   <label class="f">Rotáció<select id="hr">${rots.map(x => `<option value="${esc(x.id)}" ${x.id === rid ? 'selected' : ''}>${esc(x.name)}${x.active ? ' (most)' : ''}</option>`).join('')}</select></label>
   <label class="f">Hét<select id="hw">${r.weeks.map(w => `<option value="${w.week}" ${String(w.week) === wk ? 'selected' : ''}>${w.week}. hét · ${w.from_day}–${w.to_day}. nap · ${huDate(w.from).slice(6)}–${huDate(w.to).slice(6)}${w.done ? '' : ' (folyamatban)'}</option>`).join('')}<option value="all" ${wk === 'all' ? 'selected' : ''}>Az egész rotáció (minden hét)</option></select></label>
   <div class="card" style="margin-top:10px"><b>${ic('rep')}${r.all ? 'Az egész rotáció' : r.sel.week + '. hét'} · ${huDate(r.sel.from)} – ${huDate(r.sel.to)}</b>
@@ -992,11 +993,84 @@ async function vHeti() {
     ${kv('Víz', sm.water_m3 != null ? num(sm.water_m3, 1) + ' m³' : '–', k.water_l_bird != null ? num(k.water_l_bird, 2) + ' l/madár' : '')}${kv('Gáz', sm.gas_m3 != null ? num(sm.gas_m3) + ' m³' : '–', '')}
     ${!r.all && k.week ? kv('Takarmány', num(k.feed_t, 1) + ' t', num(k.feed_kg_bird, 2) + ' kg/madár' + (k.feed_est ? ' (becsült)' : '')) + kv('Átlagsúly', k.w_mix_g != null ? num(k.w_mix_g / 1000, 3) + ' kg' : '–', k.fcr != null ? 'FCR ' + num(k.fcr, 2) : '') : ''}</div>
     ${sm.missing.length ? `<p class="muted" style="margin-top:6px">Hiányzó napi adat: ${sm.missing.length} nap/istálló (az Excelben felsorolva).</p>` : ''}</div>
-  <button class="btn w" id="hx" style="margin-top:12px">${ic('rep')}Excel letöltése</button>`);
+  <button class="btn w" id="ho" style="margin-top:12px">${ic('rep')}Heti jelentés letöltése${r.all ? ` (${(r.weeks.filter(w => w.done).slice(-1)[0] || r.weeks[r.weeks.length - 1]).week}. hét)` : ''}</button>
+  <button class="btn sec w" id="hx" style="margin-top:8px">${ic('rep')}Részletes adatok Excelben</button>
+  <details class="card" id="hid" style="margin-top:12px"><summary><b>A jelentés fejléce</b> <span class="muted">${esc([info.name, info.code].filter(Boolean).join(' · ') || 'még nincs kitöltve')}</span></summary>
+  <form id="hi" style="margin-top:8px"><div class="fields"><label class="f">Termelő neve<input name="name" value="${esc(info.name)}" placeholder="pl. cégnév"></label><label class="f">Telephely<input name="site" value="${esc(info.site)}" placeholder="település, cím"></label>
+  <label class="f">Termelő kódja<input name="code" value="${esc(info.code)}" inputmode="numeric"></label><label class="f">Aláíró neve<input name="signer" value="${esc(info.signer)}"></label></div>
+  <button class="btn small" style="margin-top:8px">Mentés</button></form></details>`);
+  $('#hi').onsubmit = async e => { e.preventDefault(); try { await api('/report-info', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) }); toast('Elmentve'); } catch (er) { toast(er.message, true); } };
+  $('#ho').onclick = async () => { const b = $('#ho'); b.disabled = true; const t = b.innerHTML; b.textContent = 'Készül a jelentés…';
+    try { await saveOfficial(await api('/official-report?rot=' + encodeURIComponent(rid) + '&week=' + (wk === 'all' ? '' : wk))); } catch (e) { toast(e.message || 'Nem sikerült a jelentés.', true); } finally { b.disabled = false; b.innerHTML = t; } };
   $('#hr').onchange = e => { S.hrot = e.target.value; S.hweek = ''; route(); };
   $('#hw').onchange = e => { S.hweek = e.target.value; route(true); };
   $('#hx').onclick = async () => { const b = $('#hx'); b.disabled = true; const t = b.innerHTML; b.textContent = 'Készül az Excel…';
     try { const fresh = await api('/week-report?rot=' + encodeURIComponent(rid) + '&week=' + wk); await saveXlsx(fresh); } catch (e) { toast(e.message || 'Nem sikerült az Excel.', true); } finally { b.disabled = false; b.innerHTML = t; } };
+}
+// a telep saját „Heti jelentés” nyomtatványa (A4 fekvő), a papíros minta szerint
+async function saveOfficial(r) {
+  const X = await loadXlsx(), wb = new X.Workbook(), ws = wb.addWorksheet('Heti jelentés', { pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1, margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 } }, views: [{ showGridLines: false }] });
+  wb.creator = 'Eszes Farm';
+  const W = [9, 9, 8, 8, 9, 8, 7, 7, 8, 7, 7, 8, 11, 16, 13, 9, 11, 8, 8];
+  ws.columns = W.map(w => ({ width: w }));
+  const FT = { name: 'Times New Roman', size: 10 }, B = { style: 'thin' }, box = { top: B, left: B, bottom: B, right: B }, center = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  const set = (addr, v, o = {}) => { const c = ws.getCell(addr); c.value = v; c.font = { ...FT, ...(o.font || {}) }; if (o.al) c.alignment = o.al; if (o.fmt) c.numFmt = o.fmt; if (o.border) c.border = o.border; return c; };
+  const md = d => d.replace(/-/g, '.') + '.', wk = r.sel.week, s = r.sel, i = r.info, t = r.total;
+  const range = s.from.slice(0, 4) === s.to.slice(0, 4) ? `${md(s.from)}-${s.from.slice(5, 7) === s.to.slice(5, 7) ? s.to.slice(8) + '.' : s.to.slice(5).replace('-', '.') + '.'}` : `${md(s.from)}-${md(s.to)}`;
+  ws.mergeCells('A1:S1'); set('A1', `${wk}.  Heti Jelentés`, { font: { bold: true, size: 14 }, al: { horizontal: 'center' } });
+  ws.mergeCells('A2:S2'); set('A2', range, { font: { size: 11 }, al: { horizontal: 'center' } });
+  ws.mergeCells('A3:C3'); set('A3', 'Termelő neve, telephelye:'); ws.mergeCells('D3:F3'); set('D3', i.name || '……………………', { font: { bold: !!i.name } }); ws.mergeCells('G3:L3'); set('G3', i.site || '……………………………………', { font: { bold: !!i.site } });
+  ws.mergeCells('M3:N3'); set('M3', 'Termelő kódja:', { al: { horizontal: 'right' } }); ws.mergeCells('O3:Q3'); set('O3', i.code || '……………………', { font: { bold: !!i.code } });
+  // fejléc (5–6. sor)
+  const hdr = (rng, v) => { ws.mergeCells(rng); const c = set(rng.split(':')[0], v, { font: { bold: true }, al: center }); };
+  hdr('A5:A6', 'Épület száma'); hdr('B5:B6', 'Telepítés hete'); hdr('C5:E5', 'Telepített'); hdr('F5:F6', 'Nevelés hete'); hdr('G5:I5', 'Heti elhullás'); hdr('J5:L5', 'Össz. elhullás');
+  hdr('M5:N5', 'Áll. eü.-i kezelés'); hdr('O5:O6', 'Élelmezés eü. várakozási idő'); hdr('P5:P6', 'Fajlagos tak.felh.'); hdr('Q5:Q6', 'Átl.súly kg/db'); hdr('R5:S5', 'Aktuális létszám');
+  [['C6', 'tojó'], ['D6', 'bak'], ['E6', 'összesen'], ['G6', 'tojó'], ['H6', 'bak'], ['I6', 'összesen'], ['J6', 'tojó'], ['K6', 'bak'], ['L6', 'összesen'], ['M6', 'ideje'], ['N6', 'gyógyszer neve'], ['R6', 'tojó'], ['S6', 'bak']].forEach(([a, v]) => set(a, v, { font: { bold: true }, al: center }));
+  ws.getRow(5).height = 30; ws.getRow(6).height = 30;
+  // hetek (7–20. sor, 14 sor mint a nyomtatványon)
+  const iso = d => { const x = new Date(d + 'T00:00:00Z'), day = (x.getUTCDay() + 6) % 7; x.setUTCDate(x.getUTCDate() - day + 3); const f = new Date(Date.UTC(x.getUTCFullYear(), 0, 4)); return 1 + Math.round(((x - f) / 864e5 - 3 + ((f.getUTCDay() + 6) % 7)) / 7); };
+  const kg = v => v == null ? '' : num(v, 2);
+  const nRows = Math.max(14, r.rows.length);
+  for (let k = 0; k < nRows; k++) { const y = 7 + k, w = r.rows[k];
+    const vals = k === 0 ? [r.stalls.map(n => n.replace(/\s*istálló\s*/i, '').trim() || n).join(' '), iso(r.rotation.start_date) + '. hét', r.rotation.placed_f, r.rotation.placed_m, r.rotation.placed_f + r.rotation.placed_m] : ['', '', null, null, null];
+    const wv = w ? [w.week, w.dead_f, w.dead_m, w.dead_f + w.dead_m, w.cum_f, w.cum_m, w.cum_f + w.cum_m, w.treat_time, w.meds, w.wait, w.fcr != null ? w.fcr : null, w.w_m != null || w.w_f != null ? `B${kg(w.w_m)} T${kg(w.w_f)}` : '', w.alive_f, w.alive_m] : [null, null, null, null, null, null, null, '', '', '', null, '', null, null];
+    [...vals, ...wv].forEach((v, ci) => { const c = ws.getCell(y, ci + 1); c.value = v === '' ? null : v; c.font = { ...FT, size: ci >= 12 && ci <= 14 ? 9 : 10 }; c.border = box;
+      c.alignment = ci === 0 || (ci >= 12 && ci <= 14) ? { vertical: 'middle', wrapText: true } : { horizontal: ci === 16 ? 'center' : 'right', vertical: 'middle' };
+      if (typeof v === 'number') c.numFmt = ci === 15 ? '0.00' : '#,##0'; });
+    ws.getRow(y).height = (k === 0 && r.stalls.length > 2) || w && (w.meds.length > 18 || w.wait.length > 14 || w.treat_time.length > 12) ? 26 : 15; }
+  // összesen sorok
+  const yT = 7 + nRows, yM = yT + 1;
+  ws.mergeCells(yT, 1, yT, 2); set(ws.getCell(yT, 1).address, 'Összesen:', { font: { bold: true }, al: center });
+  const tv = { 7: t.dead_f, 8: t.dead_m, 9: t.dead_f + t.dead_m, 10: t.cum_f, 11: t.cum_m, 12: t.cum_f + t.cum_m, 18: t.alive_f, 19: t.alive_m };
+  for (let c = 1; c <= 19; c++) { const cell = ws.getCell(yT, c); cell.border = box; if (tv[c] != null) { cell.value = tv[c]; cell.numFmt = '#,##0'; cell.font = { ...FT, bold: true }; cell.alignment = { horizontal: 'right' }; } }
+  ws.mergeCells(yM, 1, yM, 2); set(ws.getCell(yM, 1).address, 'Mindösszesen:', { font: { bold: true }, al: center });
+  const mm = (c1, c2, v) => { ws.mergeCells(yM, c1, yM, c2); const c = ws.getCell(yM, c1); c.value = v; c.font = { ...FT, bold: true, size: 11 }; c.alignment = { horizontal: 'center' }; if (typeof v === 'number') c.numFmt = '#,##0'; };
+  mm(3, 5, r.rotation.placed_f + r.rotation.placed_m); mm(6, 6, '—'); mm(7, 9, t.dead_f + t.dead_m); mm(10, 12, t.cum_f + t.cum_m); mm(13, 13, '—'); mm(14, 14, '—'); mm(15, 15, '—'); mm(16, 16, '—'); mm(17, 17, '—'); mm(18, 19, t.alive_f + t.alive_m);
+  for (let c = 1; c <= 19; c++) ws.getCell(yM, c).border = box;
+  // takarmány
+  let y = yM + 2; const kgv = v => v == null ? '…………………' : num(v);
+  ws.mergeCells(y, 1, y, 6); set(ws.getCell(y, 1).address, `Telepi takarmány készlet: ${kgv(r.stock_kg)} kg`); y++;
+  const fl = [...r.feed, ...r.feed_other.map(f => ({ ...f, label: f.label }))];
+  ws.mergeCells(y, 10, y, 11); set(ws.getCell(y, 10).address, 'Egyéb megjegyzés:', { font: { bold: true } });
+  fl.forEach((f, k) => { ws.mergeCells(y, 1, y, 2); if (!k) set(ws.getCell(y, 1).address, 'Felhasznált takarmány:'); ws.mergeCells(y, 3, y, 6); set(ws.getCell(y, 3).address, `${kgv(f.kg)} kg ${f.label}`, { al: { horizontal: 'right' } }); y++; });
+  ws.mergeCells(y, 3, y, 6); ws.getCell(y, 3).border = { top: B };
+  ws.mergeCells(y, 1, y, 2); set(ws.getCell(y, 1).address, 'Összesen:', { font: { bold: true } }); set(ws.getCell(y, 3).address, `${num(fl.reduce((a, f) => a + (f.kg || 0), 0))} kg`, { font: { bold: true }, al: { horizontal: 'right' } });
+  if (r.feed_est) { ws.mergeCells(y + 1, 1, y + 1, 9); set(ws.getCell(y + 1, 1).address, '* a takarmányfogyás ott, ahol nem volt silóleolvasás, a fogyási normából becsült', { font: { italic: true, size: 8 } }); }
+  for (let k = 0; k < 3; k++) { ws.mergeCells(yM + 4 + k, 10, yM + 4 + k, 19); ws.getCell(yM + 4 + k, 10).border = { bottom: { style: 'dotted' } }; }
+  y += 3;
+  ws.mergeCells(y, 4, y, 5); set(ws.getCell(y, 4).address, 'Dátum:', { al: { horizontal: 'right' } }); ws.mergeCells(y, 6, y, 8); const dc = set(ws.getCell(y, 6).address, new Date(s.to + 'T00:00:00Z'), { fmt: 'yyyy.mm.dd.' }); dc.alignment = { horizontal: 'left' };
+  ws.mergeCells(y - 1, 11, y - 1, 15); set(ws.getCell(y - 1, 11).address, i.signer || '', { al: { horizontal: 'center' } });
+  ws.mergeCells(y, 11, y, 15); const sc = set(ws.getCell(y, 11).address, 'aláírás', { al: { horizontal: 'center' } }); sc.border = { top: { style: 'dotted' } };
+  y += 2; ws.mergeCells(y, 1, y, 19); set(ws.getCell(y, 1).address, 'Fajlagos takarmány felhasználás: az adott időpontig felhasznált takarmány kg és az összes ráhizlalt tömeg hányadosa.', { font: { italic: true, size: 9 } });
+  ws.pageSetup.printArea = `A1:S${y}`;
+  await deliverXlsx(wb, `Heti-jelentes_${wk}-het_${s.from.replace(/-/g, '')}-${s.to.replace(/-/g, '')}.xlsx`);
+}
+async function deliverXlsx(wb, name) {
+  const buf = await wb.xlsx.writeBuffer(), blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const file = typeof File === 'function' ? new File([blob], name, { type: blob.type }) : null, mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (mobile && file && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); toast('Kész az Excel'); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  toast('Excel letöltve: ' + name);
 }
 async function saveXlsx(r) {
   const X = await loadXlsx(), wb = new X.Workbook(), GOLD = 'FFB8861B', DARK = 'FF141414', LIGHT = 'FFF7F1E3';
@@ -1065,13 +1139,7 @@ async function saveXlsx(r) {
     ['Takarmány (t)', 'feed_t', 11, F1], ['Takarmány (kg/madár)', 'feed_kg_bird', 12, F2], ['Össz. takarmány (kg/madár)', 'cum_feed_kg_bird', 13, F2], ['FCR', 'fcr', 8, F2], ['Víz (l/madár)', 'water_l_bird', 10, F2], ['Víz:takarmány', 'water_feed', 10, F1], ['Gáz (m³)', 'gas_m3', 10, I], ['Becsült takarmány', 'est', 10]],
     (r.kpis_all || []).map(w => ({ ...w, days: `${w.from_day}–${w.to_day}.`, wm: w.w_male_g != null ? w.w_male_g / 1000 : null, wf: w.w_female_g != null ? w.w_female_g / 1000 : null, wx: w.w_mix_g != null ? w.w_mix_g / 1000 : null, adg: w.adg_g != null ? w.adg_g / 1000 : null, est: w.feed_est ? 'igen' : '' })),
     { empty: r.rotation.historical ? 'Az Excelből betöltött rotációnál csak az elhullás ismert.' : 'Még nincs heti adat.' });
-  const buf = await wb.xlsx.writeBuffer(), name = `Eszes-Farm_heti-jelentes_${String(r.rotation.name).replace(/[^\p{L}\p{N}]+/gu, '-')}_${r.all ? 'teljes' : r.sel.week + '-het'}.xlsx`;
-  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  // telefonon a megosztás menü a legbiztosabb (Mentés a Fájlokba, e-mail, WhatsApp); gépen sima letöltés
-  const file = typeof File === 'function' ? new File([blob], name, { type: blob.type }) : null, mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (mobile && file && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); toast('Kész az Excel'); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-  toast('Excel letöltve: ' + name);
+  await deliverXlsx(wb, `Eszes-Farm_reszletes_${String(r.rotation.name).replace(/[^\p{L}\p{N}]+/gu, '-')}_${r.all ? 'teljes' : r.sel.week + '-het'}.xlsx`);
 }
 
 const VIEWS = { heti: vHeti, ert: vErt, szia: vSzia, ma: vMa, rog: vRog, fel: vFel, bea: vBea, ele: vEle, tob: vTob, naplo: vNaplo, beall: vBeall, vet: vVet, szall: vSzall, fert: vFert, zaro: vZaro };

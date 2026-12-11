@@ -2,10 +2,10 @@
 // Előtte: emulátor + node test/serve.js <port> <projekt>.  Futtatás: node test/weekly-xlsx.js <port> [képek mappája]
 const { chromium } = require('playwright'), ExcelJS = require('exceljs'), fs = require('fs');
 const PORT = process.argv[2] || '3300', shots = process.argv[3], U = `http://localhost:${PORT}/?emu=1&t=1`;
-const probs = [], ymd = d => d.toISOString().slice(0, 10), start = ymd(new Date(Date.now() - 16 * 864e5));
+const pushes = [], probs = [], ymd = d => d.toISOString().slice(0, 10), start = ymd(new Date(Date.now() - 16 * 864e5));
 (async () => {
   const b = await chromium.launch();
-  const page = async () => { const ctx = await b.newContext({ viewport: { width: 1200, height: 900 }, acceptDownloads: true }); await ctx.route('https://ntfy.sh/**', r => r.fulfill({ status: 200, body: '{}' })); const p = await ctx.newPage(); p.on('pageerror', e => probs.push('pageerror: ' + e.message)); return p; };
+  const page = async () => { const ctx = await b.newContext({ viewport: { width: 1200, height: 900 }, acceptDownloads: true }); await ctx.route('https://ntfy.sh/**', r => { try { pushes.push(JSON.parse(r.request().postData())); } catch { } return r.fulfill({ status: 200, body: '{}' }); }); const p = await ctx.newPage(); p.on('pageerror', e => probs.push('pageerror: ' + e.message)); return p; };
   const toast = async p => { await p.waitForSelector('#toast:not([hidden])', { timeout: 15000 }); const t = await p.textContent('#toast'); await p.evaluate(() => { document.querySelector('#toast').hidden = true; }); return t; };
   const login = async (p, u) => { await p.goto(U); await p.waitForSelector('#lf'); await p.fill('#lu', u); await p.fill('#lp', 'jelszo1'); await p.click('#lf button'); await p.waitForSelector('.nav', { timeout: 15000 }); };
   const p = await page(); await p.goto(U); await p.waitForSelector('#lf');
@@ -35,6 +35,15 @@ const probs = [], ymd = d => d.toISOString().slice(0, 10), start = ymd(new Date(
   const prev = await p.textContent('#main'); if (!/Hiányzó napi adat/.test(prev)) probs.push('hiányzó nap nincs jelezve');
   if (shots) await p.screenshot({ path: shots + '/heti-jelentes.png' });
   const get = async (pg, name) => { const [dl] = await Promise.all([pg.waitForEvent('download'), pg.click('#hx')]); const f = '/tmp/' + name; await dl.saveAs(f); return { f, name: dl.suggestedFilename() }; };
+  await p.click('#hid summary'); await p.fill('#hi [name=name]', 'Teszt Kft'); await p.fill('#hi [name=site]', 'Csemő, Teszt utca 1.'); await p.fill('#hi [name=code]', '123456789'); await p.fill('#hi [name=signer]', 'Teszt Aláíró'); await p.click('#hi button'); await toast(p);
+  const [odl] = await Promise.all([p.waitForEvent('download', { timeout: 15000 }), p.click('#ho')]).catch(async e => { console.log('TOAST', await p.textContent('#toast'), probs); throw e; }); await odl.saveAs('/tmp/hivatalos.xlsx'); console.log('hivatalos:', odl.suggestedFilename());
+  const wo = new ExcelJS.Workbook(); await wo.xlsx.readFile('/tmp/hivatalos.xlsx'); const hs = wo.worksheets[0];
+  if (!/2\.\s+Heti Jelentés/.test(hs.getCell('A1').value)) probs.push('cím: ' + hs.getCell('A1').value);
+  if (hs.getCell('D3').value !== 'Teszt Kft') probs.push('fejléc: ' + hs.getCell('D3').value);
+  if (hs.getCell('F8').value !== 2 || typeof hs.getCell('G8').value !== 'number' || hs.getCell('F9').value != null) probs.push('hét sorok: ' + [hs.getCell('F8').value, hs.getCell('G8').value, hs.getCell('F9').value]);
+  if (hs.getCell('J8').value !== hs.getCell('G7').value + hs.getCell('G8').value) probs.push('kumulált tojó');
+  await p.waitForTimeout(4000); const wp = pushes.filter(x => /heti jelentés/.test(x.title || '')); console.log('értesítések:', wp.map(x => x.topic.slice(0, 6) + ' ' + x.title + ' | ' + x.message + ' | ' + x.click));
+  if (wp.length < 2) probs.push('heti jelentés értesítés: ' + wp.length);
   const o = await get(p, 'tulaj.xlsx'); console.log('tulaj fájl:', o.name);
   const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(o.f); const names = wb.worksheets.map(w => w.name); console.log('lapok:', names.join(', '));
   for (const n of ['Összesítő', 'Napi adatok', 'Telep (gáz)', 'Súlymérés', 'Takarmány', 'Szállítások', 'Állategészségügy', 'Feladatok', 'Heti mutatók']) if (!names.includes(n)) probs.push('hiányzó lap: ' + n);
