@@ -10,7 +10,7 @@ let loadedVer = null, pendingReload = false;
 const getVer = () => fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => j && j.v).catch(() => null);
 const typing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'checkbox'; };
 const doReload = () => { if (typing()) { pendingReload = true; return; } location.reload(); };
-async function checkVer() { const v = await getVer(); if (!v) return; if (loadedVer == null) { loadedVer = v; return; } if (v !== loadedVer) { navigator.serviceWorker?.getRegistration?.().then(r => r && r.update()).catch(() => {}); doReload(); } }
+async function checkVer() { const v = await getVer(); if (!v) return; if (loadedVer == null) { loadedVer = v; window.__efVer = v; return; } if (v !== loadedVer) { navigator.serviceWorker?.getRegistration?.().then(r => r && r.update()).catch(() => {}); doReload(); } }
 checkVer();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVer(); else if (pendingReload) location.reload(); });
 document.addEventListener('focusout', () => { if (pendingReload) setTimeout(() => { if (!typing()) location.reload(); }, 1500); });

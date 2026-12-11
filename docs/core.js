@@ -957,7 +957,7 @@ async function api(path, opt = {}) {
     await put('cleanck', cyc.id + '|' + seg[2], { done: !!b.done, note: vStr(b.note, 'Megjegyzés', 200) }); return { ok: true }; }
   // elhullási napló beolvasása fényképről (ingyenes Google Gemini kulccsal), előnézet, majd beírás a napokba
   if (R('GET', /^\/scan\/key$/)) { needMgr(); const k = aiKey(); return { set: !!k, hint: k ? '…' + k.slice(-4) : '' }; }
-  if (R('PUT', /^\/scan\/key$/)) { needMgr(); const key = String(b.key || '').replace(/\s+/g, ''); if (key && !/^[A-Za-z0-9._\-]{20,300}$/.test(key)) throw bad('Hibás kulcs. A Google AI Studio-ban kapott kulcsot (AQ. vagy AIza kezdetű) másold be egészben, szóköz nélkül.');
+  if (R('PUT', /^\/scan\/key$/)) { needMgr(); const rawK = String(b.key || '').replace(/[\s"'`„”«»]+/g, ''), mk = rawK.match(/(AQ\.[^\s,;]+|AIza[0-9A-Za-z_\-]+)/), key = mk ? mk[1] : rawK; if (key && (key.length < 20 || key.length > 400)) throw bad('Hibás kulcs. A Google AI Studio-ban kapott kulcsot (AQ. vagy AIza kezdetű) másold be egészben, szóköz nélkül.');
     await put('aikey', 'x', { key }); return { ok: true }; }
   if (R('POST', /^\/scan$/)) { needMgr(); const rot = activeRot(T); if (!rot) throw bad('Nincs aktív rotáció.');
     const key = aiKey(); if (!key) throw bad('Előbb add meg a Gemini kulcsot (Beállítások › Napló beolvasása).');
