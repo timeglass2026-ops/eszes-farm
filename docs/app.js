@@ -2,6 +2,7 @@
 (() => {
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const kg = (g, d = 3) => g == null || isNaN(g) ? '–' : num(g / 1000, d) + ' kg';
 const num = (v, d = 0) => v == null || isNaN(v) ? '–' : Number(v).toLocaleString('hu-HU', { maximumFractionDigits: d, minimumFractionDigits: d });
 const ROLE = { owner: 'Tulaj', manager: 'Telepvezető', worker: 'Dolgozó' };
 const DAYS = ['H', 'K', 'Sze', 'Cs', 'P', 'Szo', 'V'];
@@ -85,7 +86,7 @@ function shell(inner) {
   $('#app').innerHTML = `<header class="top"><div class="in"><img src="${MARK}" alt="">
     <div><div class="t">${shortDay(b.today)}${r && day >= 0 ? ` · ${day}. nap` : ''}</div>
     <div class="s">${r ? `Rotáció: ${esc(r.name)} · betelepítés <span style="white-space:nowrap">${huDate(r.start_date).slice(6)}</span>` : 'Nincs aktív rotáció'}</div></div>
-    <div class="who">${esc(b.me.name)}<br>${ROLE[b.me.role]}</div></div></header>
+    <a class="who" href="#beall" title="${esc(b.me.name)} · ${ROLE[b.me.role]}" aria-label="${esc(b.me.name)}, ${ROLE[b.me.role]}">${esc(String(b.me.name || '?').split(/\s+/).filter(Boolean).slice(-2).map(w => w[0]).join('').toUpperCase())}</a></div></header>
     <main class="wrap" id="main">${inner}</main>
     <nav class="nav"><div class="in">${NAV.map(([k, l]) => `<a href="#${k}" ${k === navKey ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24">${IC[k]}</svg>${l}</a>`).join('')}</div></nav>`;
 }
@@ -328,9 +329,9 @@ async function vRog() {
     <label class="f">Készlet most (t)<input name="level_t" type="number" inputmode="decimal" step="any" min="0" value="${s.level_t ?? ''}" ${dis(c)}></label>
     <label class="f">Ma beszállítva (t)<input name="delivered_t" type="number" inputmode="decimal" step="any" min="0" value="${s.delivered_t ?? ''}" ${dis(c)}></label></div>
     ${c ? '<div class="acts"><button class="btn grow">Mentés</button></div>' : roNote(false)}</form>`; }).join('') || '<p class="muted">Nincs siló beállítva.</p>'}`) : ''}
-  ${d.stalls.length ? sec('suly', `<div class="card ${wday ? 'alert warn' : ''}" id="weigh"><b>${ic('scale')}${wday ? `Ma heti mérés: ${d.day / 7}. hét` : `Következő mérés: ${d.day < 7 ? 7 : Math.ceil((d.day + 1) / 7) * 7}. nap`}</b><span class="muted" style="display:block">Hetente, a betelepítés napjával azonos napon. Istállónként legalább 50 bakot és 50 tojót mérj, az átlagot írd be grammban.</span></div>
+  ${d.stalls.length ? sec('suly', `<div class="card ${wday ? 'alert warn' : ''}" id="weigh"><b>${ic('scale')}${wday ? `Ma heti mérés: ${d.day / 7}. hét` : `Következő mérés: ${d.day < 7 ? 7 : Math.ceil((d.day + 1) / 7) * 7}. nap`}</b><span class="muted" style="display:block">Hetente, a betelepítés napjával azonos napon. Istállónként legalább 50 bakot és 50 tojót mérj, az átlagot írd be kilogrammban (pl. 0,155).</span></div>
     ${live.map(s => `<div class="box st"><div class="sth"><b>${esc(s.name)}</b></div>${['M', 'F'].map(sex => { const w = W(s.id, sex); const c = can(w?.user_id); return `<form data-weigh="${s.id}" data-sex="${sex}" class="grp"><div class="gl">${sex === 'M' ? 'Bak' : 'Tojó'} ${w?.user_name ? `<span class="muted">· ${esc(w.user_name)}</span>` : ''}</div><div class="fields">
-    <label class="f">Átlagsúly (g)<input name="avg_g" type="number" inputmode="decimal" step="any" min="1" value="${w?.avg_g ?? ''}" ${dis(c)}></label>
+    <label class="f">Átlagsúly (kg)<input name="avg_kg" type="number" inputmode="decimal" step="0.001" min="0.001" placeholder="0,000" value="${w?.avg_g != null ? +(w.avg_g / 1000).toFixed(3) : ''}" ${dis(c)}></label>
     <label class="f">Mért darab<input name="sample_n" type="number" inputmode="numeric" min="0" value="${w?.sample_n ?? ''}" ${dis(c)}></label></div>
     ${c ? '<div class="acts"><button class="btn sec grow">Mentés</button></div>' : roNote(false)}</form>`; }).join('')}</div>`).join('')}`) : ''}
   ${d.stalls.length && !worker ? sec('kii', `<div class="box"><h4>${ic('vit')}Vitamin, gyógyszer kiírása</h4>
@@ -374,7 +375,7 @@ async function vRog() {
   document.querySelectorAll('[data-mvdel]').forEach(b => b.onclick = async () => { try { await api('/moves/' + b.dataset.mvdel, { method: 'DELETE' }); toast('Áthordás törölve'); route(); } catch (e) { toast(e.message, true); } });
   const ff = $('#farm'); if (ff) ff.onsubmit = e => { e.preventDefault(); send(ff, `/farm/${date}`, 'PUT', { gas_meter: val(ff, 'gas_meter'), gas_tank_pct: val(ff, 'gas_tank_pct'), medication: val(ff, 'medication') }); };
   document.querySelectorAll('form[data-silo]').forEach(f => f.onsubmit = e => { e.preventDefault(); send(f, `/silos/${f.dataset.silo}/readings/${date}`, 'PUT', { level_t: val(f, 'level_t'), delivered_t: val(f, 'delivered_t') || 0 }); });
-  document.querySelectorAll('form[data-weigh]').forEach(f => f.onsubmit = e => { e.preventDefault(); send(f, '/weighings', 'PUT', { stall_id: f.dataset.weigh, sex: f.dataset.sex, date, avg_g: val(f, 'avg_g'), sample_n: val(f, 'sample_n') || 0 }); });
+  document.querySelectorAll('form[data-weigh]').forEach(f => f.onsubmit = e => { e.preventDefault(); send(f, '/weighings', 'PUT', { stall_id: f.dataset.weigh, sex: f.dataset.sex, date, avg_g: val(f, 'avg_kg') === '' ? '' : Math.round(Number(val(f, 'avg_kg')) * 1000), sample_n: val(f, 'sample_n') || 0 }); });
 }
 
 // ---------- Feladatok ----------
@@ -534,8 +535,8 @@ async function vEle() {
     ${g ? `<p class="muted">Célsúly (vonal) és mért átlagsúly (pont) életnap szerint, kg. A célgörbe a Beállításokban átírható.</p>
     <div class="fig"><svg id="c2"></svg></div>
     <div class="legend"><span style="color:var(--night)">━ bak cél</span><span style="color:var(--red)">━ tojó cél</span><span>● mért</span></div>
-    <div class="scroll" style="margin-top:12px"><table><thead><tr><th>Nap</th><th>Istálló</th><th>Nem</th><th class="n">Mért (g)</th><th class="n">Cél (g)</th><th class="n">Eltérés</th></tr></thead><tbody>
-    ${g.measured.length ? [...g.measured].reverse().map(m => `<tr><td>${m.day}.</td><td>${esc(m.stall)}</td><td>${m.sex === 'M' ? 'bak' : 'tojó'}</td><td class="n">${num(m.avg_g)}</td><td class="n">${num(m.target_kg * 1000)}</td><td class="n" style="color:${m.dev_pct < -5 ? 'var(--red)' : m.dev_pct > 0 ? 'var(--green)' : 'inherit'}">${m.dev_pct > 0 ? '+' : ''}${num(m.dev_pct, 1)}%</td></tr>`).join('') : '<tr><td colspan="6" class="muted">Még nincs súlymérés. A Rögzítés › Súlymérés alatt vihető fel.</td></tr>'}
+    <div class="scroll" style="margin-top:12px"><table><thead><tr><th>Nap</th><th>Istálló</th><th>Nem</th><th class="n">Mért (kg)</th><th class="n">Cél (kg)</th><th class="n">Eltérés</th></tr></thead><tbody>
+    ${g.measured.length ? [...g.measured].reverse().map(m => `<tr><td>${m.day}.</td><td>${esc(m.stall)}</td><td>${m.sex === 'M' ? 'bak' : 'tojó'}</td><td class="n">${num(m.avg_g / 1000, 3)}</td><td class="n">${num(m.target_kg, 3)}</td><td class="n" style="color:${m.dev_pct < -5 ? 'var(--red)' : m.dev_pct > 0 ? 'var(--green)' : 'inherit'}">${m.dev_pct > 0 ? '+' : ''}${num(m.dev_pct, 1)}%</td></tr>`).join('') : '<tr><td colspan="6" class="muted">Még nincs súlymérés. A Rögzítés › Súlymérés alatt vihető fel.</td></tr>'}
     </tbody></table></div>` : '<div class="empty">Nincs aktív rotáció.</div>'}
   </section>
   <section data-s="tak" hidden>
@@ -584,8 +585,8 @@ function weekCards(ws) { if (!ws || !ws.length) return '<p class="muted">Még ni
   const c = (l, v, x) => `<span><small>${l}</small><b>${v}</b>${x ? `<i>${x}</i>` : ''}</span>`;
   return `<div class="wks">${[...ws].reverse().map(w => `<div class="wk"><div class="wkh"><b>${w.week}. hét</b><span class="muted">${w.from_day}–${w.to_day}. nap${w.full ? '' : ' · folyamatban'}</span></div><div class="wkg">
     ${c('Elhullás', num(w.mort_pct, 2) + '%', 'össz. ' + num(w.cum_mort_pct, 2) + '%')}
-    ${c('Átlagsúly', w.w_mix_g != null ? num(w.w_mix_g) + ' g' : '–', w.w_male_g ? `B ${num(w.w_male_g)} · T ${num(w.w_female_g || 0)}` : 'nincs mérés')}
-    ${c('Napi gyarapodás', w.adg_g != null ? num(w.adg_g) + ' g' : '–', 'madaranként')}
+    ${c('Átlagsúly', w.w_mix_g != null ? kg(w.w_mix_g) : '–', w.w_male_g ? `B ${num(w.w_male_g / 1000, 3)} · T ${num((w.w_female_g || 0) / 1000, 3)}` : 'nincs mérés')}
+    ${c('Napi gyarapodás', w.adg_g != null ? kg(w.adg_g) : '–', 'madaranként')}
     ${c('Takarmány', num(w.feed_kg_bird, 2) + ' kg', (w.feed_est ? 'becsült · ' : '') + 'eddig ' + num(w.cum_feed_kg_bird, 2))}
     ${c('Takarmányhaszn.', w.fcr != null ? num(w.fcr, 2) : '–', 'kg takarmány / kg')}
     ${c('Víz', w.water_l_bird != null ? num(w.water_l_bird, 2) + ' l' : '–', w.water_feed ? 'víz:takarmány ' + num(w.water_feed, 1) : 'madaranként')}
@@ -798,7 +799,7 @@ async function vZaro() {
   ${r.feed ? `<h3>Takarmány, súly, víz, gáz</h3><div class="kpis">
     ${kv('Takarmány', ft.delivered_t ? num(ft.delivered_t, 1) + ' t' : '–', ft.kg_per_bird ? num(ft.kg_per_bird, 2) + ' kg/madár' + (ft.from_deliveries ? '' : ' (silóból)') : 'szállítás nincs rögzítve')}
     ${r.costs_visible ? kv('Takarmányköltség', ft.cost ? num(ft.cost / 1e6, 2) + ' M Ft' : '–', ft.cost && m.placed ? num(ft.cost / m.placed) + ' Ft/madár' : '') : ''}
-    ${kv('Utolsó súly', wt.male_g ? `${num(wt.male_g)} / ${num(wt.female_g)} g` : '–', wt.day ? `bak / tojó, ${wt.day}. nap${wt.male_dev != null ? `, ${wt.male_dev > 0 ? '+' : ''}${num(wt.male_dev, 1)}% / ${wt.female_dev > 0 ? '+' : ''}${num(wt.female_dev, 1)}%` : ''}` : '')}
+    ${kv('Utolsó súly', wt.male_g ? `${num(wt.male_g / 1000, 3)} / ${num(wt.female_g / 1000, 3)} kg` : '–', wt.day ? `bak / tojó, ${wt.day}. nap${wt.male_dev != null ? `, ${wt.male_dev > 0 ? '+' : ''}${num(wt.male_dev, 1)}% / ${wt.female_dev > 0 ? '+' : ''}${num(wt.female_dev, 1)}%` : ''}` : '')}
     ${kv('Takarmányhasznosítás', ft.fcr ? num(ft.fcr, 2) + ' kg/kg' : '–', ft.fcr ? 'takarmány / súlygyarapodás' : 'súlymérés és takarmány kell')}
     ${kv('Víz', r.water_l != null ? num(r.water_l / 1000, 1) + ' m³' : '–', r.water_per_bird ? num(r.water_per_bird, 1) + ' l/madár' : '')}
     ${kv('Gáz', gs.m3 != null ? num(gs.m3) + ' m³' : '–', gs.cost ? num(gs.cost / 1e3) + ' e Ft · ' + num(gs.cost / m.placed, 1) + ' Ft/madár' : gs.per_bird ? num(gs.per_bird, 3) + ' m³/madár' : 'gázóra kell')}</div>

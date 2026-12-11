@@ -367,8 +367,8 @@ function recommendations(T, today, hourNow) {
     if (n <= st.feed_lead_days + 3) out.push({ level: n <= st.feed_lead_days ? 'red' : 'warn', title: `Tápkészlet ${n} napra elég`, text: `A silókban ${fmt(plan.stock_t, 1)} t van, a várható napi igény ${fmt(plan.model_daily_t, 2)} t. Rendelj legkésőbb ${hd(addDays(plan.model_runout_date, -st.feed_lead_days))} napig.` });
   } else if (plan.stock_t > 0) out.push({ level: 'ok', title: 'A tápkészlet kitart az előnevelés végéig', text: `${fmt(plan.stock_t, 1)} t van, a hátralévő igény kb. ${fmt(plan.remaining_total_t, 1)} t.` });
   for (const sex of ['M', 'F']) { const last = g.measured.filter(m => m.sex === sex).slice(-1)[0]; if (!last || last.dev_pct == null) continue; const nm = sex === 'M' ? 'bakok' : 'tojók';
-    if (last.dev_pct <= -st.growth_dev_pct) out.push({ level: 'warn', title: `A ${nm} ${fmt(-last.dev_pct)}%-kal elmaradnak a célsúlytól`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g)} g, cél ${fmt(last.target_kg * 1000)} g. Nézd meg a takarmány- és vízfelvételt, az etetők magasságát, a hőmérsékletet és a telepítési sűrűséget.` });
-    else if (last.dev_pct >= st.growth_dev_pct) out.push({ level: 'ok', title: `A ${nm} ${fmt(last.dev_pct)}%-kal a célsúly fölött`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g)} g, cél ${fmt(last.target_kg * 1000)} g.` }); }
+    if (last.dev_pct <= -st.growth_dev_pct) out.push({ level: 'warn', title: `A ${nm} ${fmt(-last.dev_pct)}%-kal elmaradnak a célsúlytól`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g / 1000, 3)} kg, cél ${fmt(last.target_kg, 3)} kg. Nézd meg a takarmány- és vízfelvételt, az etetők magasságát, a hőmérsékletet és a telepítési sűrűséget.` });
+    else if (last.dev_pct >= st.growth_dev_pct) out.push({ level: 'ok', title: `A ${nm} ${fmt(last.dev_pct)}%-kal a célsúly fölött`, text: `${last.stall}, ${last.day}. nap: ${fmt(last.avg_g / 1000, 3)} kg, cél ${fmt(last.target_kg, 3)} kg.` }); }
   { const wi = dash.rotation.weigh;
     if (wi && wi.due && !wi.done_today) out.push({ level: 'warn', title: `Ma súlymérés: ${wi.week}. hét`, text: 'Ma van a betelepítés napja szerinti heti mérés. Istállónként mérj legalább 50 bakot és 50 tojót, és írd be a Rögzítés › Súlymérés részben.' });
     else if (wi && wi.due) out.push({ level: 'ok', title: `A ${wi.week}. heti súlymérés megvan`, text: 'Köszönjük, a mért súly bekerült a súlygörbébe.' });
@@ -464,7 +464,7 @@ function weekSummary(T, today, owner) {
   const ca = {}; for (const e of wk) { const n = e.dead_male + e.dead_female; for (const c of e.causes) ca[c] = (ca[c] || 0) + n / e.causes.length; }
   const top = Object.entries(ca).sort((a, b) => b[1] - a[1]).slice(0, 2); if (top.length) L.push('Fő okok: ' + top.map(([c, n]) => `${(CAUSES.find(x => x[0] === c) || [, c])[1].toLowerCase()} (${fmt(n)})`).join(', ') + '.');
   const wkk = weeklyKpis(T, rot, today), lw = wkk.weeks.filter(w => w.w_mix_g != null).slice(-1)[0], cw = wkk.weeks[wkk.weeks.length - 1];
-  if (lw) L.push(`Súly (${lw.week}. hét): ${fmt(lw.w_mix_g)} g${lw.w_male_g ? ` (bak ${fmt(lw.w_male_g)}, tojó ${fmt(lw.w_female_g || 0)})` : ''}${lw.adg_g ? `, napi gyarapodás ${fmt(lw.adg_g)} g` : ''}.`);
+  if (lw) L.push(`Súly (${lw.week}. hét): ${fmt(lw.w_mix_g / 1000, 3)} kg${lw.w_male_g ? ` (bak ${fmt(lw.w_male_g / 1000, 3)}, tojó ${fmt((lw.w_female_g || 0) / 1000, 3)} kg)` : ''}${lw.adg_g ? `, napi gyarapodás ${fmt(lw.adg_g / 1000, 3)} kg` : ''}.`);
   else if (day >= 7) L.push('Ezen a héten nem volt súlymérés.');
   if (cw) L.push(`Takarmány a héten: ${fmt(cw.feed_t, 1)} t, ${fmt(cw.feed_kg_bird, 2)} kg/madár${cw.feed_est ? ' (részben becsült)' : ''}; eddig ${fmt(cw.cum_feed_kg_bird, 2)} kg/madár${lw && lw.fcr ? `, takarmányhasznosítás ${fmt(lw.fcr, 2)} kg/kg` : ''}.`);
   if (cw && cw.water_l_bird != null) L.push(`Víz: ${fmt(cw.water_l_bird, 2)} l/madár a héten${cw.water_feed ? `, víz:takarmány ${fmt(cw.water_feed, 1)}` : ''}.`);
