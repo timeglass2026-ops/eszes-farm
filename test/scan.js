@@ -51,7 +51,12 @@ const today = ymd(new Date()), start = ymd(new Date(Date.now() - 10 * 864e5));
   const d5 = new Date(Date.parse(start) + 5 * 864e5).toISOString().slice(0, 10);
   const a = await chk(d5, 0); if (a[0] !== '15' || a[1] !== '10') probs.push('5. nap: ' + a);
   const b2 = await chk(d5, 1); if (b2[0] !== '0' || b2[1] !== '0') console.log('5. nap 2. istálló (üres a képen):', b2);
-  const c = await chk(today, 0); if (c[0] !== '9' || c[2] !== '31000') probs.push('mai felülírva: ' + c);
+  const c = await chk(today, 0); if (c[0] !== '8' || c[2] !== '31000') probs.push('mai (fotó szerint 8, vízóra marad): ' + c);
+  // már feltöltött fotóból is beolvasható
+  await p.evaluate(dd => { const e = document.querySelector('#dt'); e.value = dd; e.dispatchEvent(new Event('change')); }, today); await p.waitForTimeout(800);
+  await p.waitForSelector('[data-ph]', { timeout: 10000 }); await p.click('[data-ph]'); await p.waitForSelector('#phscan', { timeout: 10000 }); await p.click('#phscan');
+  await p.waitForSelector('.sct', { timeout: 20000 }); const t2 = await p.textContent('.scw'); if (!/0 új/.test(t2.replace(/\s+/g, ' '))) probs.push('második beolvasás: ' + t2.slice(0, 120)); else console.log('ujra:', t2.replace(/\s+/g, ' ').slice(0, 90));
+  await p.click('#scx');
   const ph = pushes.filter(x => /Új fotó/.test(x.title || '')); if (ph.length !== 1) probs.push('fotó értesítés: ' + ph.length + ' ' + JSON.stringify(pushes.map(x => x.title)));
   else console.log('push:', ph[0].title, '|', ph[0].message);
   await b.close();

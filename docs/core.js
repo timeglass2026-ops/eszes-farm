@@ -816,7 +816,7 @@ Csak JSON-t adj vissza: {"rows":[{"date":"YYYY-MM-DD vagy null","day":szám vagy
 }
 // a kiolvasott sorok összevetése a már rögzített napokkal + elemzés korcsoport szerint
 function scanPreview(T, rot, stalls, raw, today) {
-  const yr = rot.start_date.slice(0, 4), norms = mortNorms(T).bands, byDate = new Map();
+  const outside = [], yr = rot.start_date.slice(0, 4), norms = mortNorms(T).bands, byDate = new Map();
   const toInt = v => { const x = Number(String(v ?? '').replace(/[^\d]/g, '')); return v == null || v === '' || !Number.isFinite(x) ? null : Math.round(x); };
   for (const r of raw) { if (!r || typeof r !== 'object') continue;
     let date = typeof r.date === 'string' ? r.date.trim().replace(/\./g, '-').replace(/-$/, '') : null;
@@ -825,7 +825,7 @@ function scanPreview(T, rot, stalls, raw, today) {
     const day = toInt(r.day);
     if (!date && day != null) date = addDays(rot.start_date, day);
     if (date && day != null && diffDays(date, rot.start_date) !== day && addDays(rot.start_date, day) <= today) date = addDays(rot.start_date, day); // az életnap a megbízhatóbb
-    if (!date || date <= rot.start_date || date > today) continue;
+    if (!date) continue; if (date <= rot.start_date || date > today) { outside.push(date); continue; }
     byDate.set(date, { date, vals: (Array.isArray(r.stalls) ? r.stalls : []).slice(0, stalls.length).map(x => ({ m: toInt(x && x.male), f: toInt(x && x.female) })), total: toInt(r.total), unsure: Array.isArray(r.unsure) ? r.unsure.map(String).slice(0, 6) : [] }); }
   const rows = [];
   let alive = stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0);
@@ -843,7 +843,7 @@ function scanPreview(T, rot, stalls, raw, today) {
       rows.push({ date, day: d, cells, sum, rate: Math.round(rate * 10000) / 100, level, in_photo: !!got, total_ok: totalOk, unsure: got ? got.unsure : [] });
     alive -= sum; }
   const cnt = st => rows.reduce((a, r) => a + r.cells.filter(c => c.status === st).length, 0);
-  return { stalls: stalls.map(s => ({ id: s.id, name: s.name })), rows, read_days: byDate.size, summary: { new: cnt('új'), same: cnt('egyezik'), diff: cnt('eltér'), missing: cnt('hiányzik') } };
+  return { stalls: stalls.map(s => ({ id: s.id, name: s.name })), rows, read_days: byDate.size, outside: outside.sort(), summary: { new: cnt('új'), same: cnt('egyezik'), diff: cnt('eltér'), missing: cnt('hiányzik') } };
 }
 async function api(path, opt = {}) {
   const method = opt.method || 'GET', b = opt.body || {};
