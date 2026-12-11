@@ -127,25 +127,114 @@ async function vMa() {
     const top = [...al.filter(a => a.level === 'red'), ...al.filter(a => a.level !== 'red')], first = top.slice(0, Math.max(3, al.filter(a => a.level === 'red').length)), rest = top.slice(first.length);
     return first.map(box).join('') + (rest.length ? `<details class="more"><summary>Még ${rest.length} figyelmeztetés</summary>${rest.map(box).join('')}</details>` : ''); })()}
   <h3>Istállók ma</h3>
-  <div class="stc">${live.map(s => `<a class="stk" href="#rog"><div class="stn">${esc(s.name)}</div>
-    <div class="stv"><span><b>${s.dead_today == null ? '–' : num(s.dead_today)}</b><small>elhullás</small></span><span><b>${s.water_today == null ? '–' : num(s.water_today)}</b><small>víz, l</small></span><span><b>${climTxt(s.entry, s.temp_target)}</b><small>°C · pára</small></span></div>
-    <div class="sts">${num(s.alive)} madár · ${s.entry ? 'beírta: ' + esc(s.entry.user_name || '') : '<span style="color:var(--red)">még nincs beírva</span>'}</div></a>`).join('')}</div>
+  <div class="stc">${live.map(s => `<div class="stk tapc" data-tr="dead" data-st="${esc(s.id)}" role="button" tabindex="0"><div class="stn">${esc(s.name)}</div>
+    <div class="stv"><span data-tr="dead"><b>${s.dead_today == null ? '–' : num(s.dead_today)}</b><small>elhullás</small></span><span data-tr="water"><b>${s.water_today == null ? '–' : num(s.water_today)}</b><small>víz, l</small></span><span data-tr="clim"><b>${climTxt(s.entry, s.temp_target)}</b><small>°C · pára</small></span></div>
+    <div class="sts">${num(s.alive)} madár · ${s.entry ? 'beírta: ' + esc(s.entry.user_name || '') : '<span style="color:var(--red)">még nincs beírva</span>'} · <a href="#rog" class="norow">Rögzítés ›</a></div></div>`).join('')}</div>
   ${d.stalls[0] && d.stalls[0].temp_target != null ? `<p class="muted" style="margin-top:6px">Cél ma: ${d.stalls[0].temp_target} °C, páratartalom 50–70%.</p>` : ''}
   <div class="kpis">
-    <div class="kpi"><div class="l">${ic('down')}Mai elhullás</div><div class="v">${num(k.dead_today)} db</div><div class="d ${devCls(k.dead_today, k.expected_today)}">${k.expected_today != null ? 'szokásos: ' + num(k.expected_today) + ' db' : num(alive) + ' élő madár'}</div></div>
-    <div class="kpi"><div class="l">${ic('rep')}Összes elhullás</div><div class="v">${num(k.cum_pct, 2)}%</div><div class="d ${devCls(k.cum_pct, k.best ? k.best.cum_pct : k.avg_cum_pct)}">${k.best ? `cél: ${num(k.best.cum_pct, 2)}% (legjobb rotáció)` : k.avg_cum_pct != null ? 'átlag: ' + num(k.avg_cum_pct, 2) + '%' : 'a rotáció kezdete óta'}</div></div>
-    ${k.water_today != null ? `<div class="kpi"><div class="l">${ic('drop')}Víz ma</div><div class="v">${num(k.water_today)} l</div><div class="d">${num(k.water_today / Math.max(1, alive) * 1000)} ml/madár</div></div>` : ''}
-    ${k.gas_today != null ? `<div class="kpi"><div class="l">${ic('flame')}Gáz ma</div><div class="v">${num(k.gas_today)} m³</div><div class="d ${devCls(k.gas_today, k.gas_avg)}">${k.gas_avg == null ? '' : 'átlag ' + num(k.gas_avg) + ' m³'}</div></div>` : ''}
+    <div class="kpi tapc" data-tr="dead" role="button" tabindex="0"><div class="l">${ic('down')}Mai elhullás</div><div class="v">${num(k.dead_today)} db</div><div class="d ${devCls(k.dead_today, k.expected_today)}">${k.expected_today != null ? 'szokásos: ' + num(k.expected_today) + ' db' : num(alive) + ' élő madár'}</div></div>
+    <div class="kpi tapc" data-tr="dead" role="button" tabindex="0"><div class="l">${ic('rep')}Összes elhullás</div><div class="v">${num(k.cum_pct, 2)}%</div><div class="d ${devCls(k.cum_pct, k.best ? k.best.cum_pct : k.avg_cum_pct)}">${k.best ? `cél: ${num(k.best.cum_pct, 2)}% (legjobb rotáció)` : k.avg_cum_pct != null ? 'átlag: ' + num(k.avg_cum_pct, 2) + '%' : 'a rotáció kezdete óta'}</div></div>
+    ${k.water_today != null ? `<div class="kpi tapc" data-tr="water" role="button" tabindex="0"><div class="l">${ic('drop')}Víz ma</div><div class="v">${num(k.water_today)} l</div><div class="d">${num(k.water_today / Math.max(1, alive) * 1000)} ml/madár</div></div>` : ''}
+    ${k.gas_today != null ? `<div class="kpi tapc" data-tr="gas" role="button" tabindex="0"><div class="l">${ic('flame')}Gáz ma</div><div class="v">${num(k.gas_today)} m³</div><div class="d ${devCls(k.gas_today, k.gas_avg)}">${k.gas_avg == null ? '' : 'átlag ' + num(k.gas_avg) + ' m³'}</div></div>` : ''}
   </div>
   ${k.water_today == null || k.gas_today == null ? `<p class="muted">${[k.water_today == null && 'a víz', k.gas_today == null && 'a gáz'].filter(Boolean).join(' és ')} fogyása a második napi óraállás után látszik.</p>` : ''}
   ${recs.length ? `<details class="more" open><summary>Javaslatok (${recs.length})</summary>${recs.map(box).join('')}</details>` : ''}
   ${medCard(meds, 'Ma ezt isszák')}
   ${d.farm && d.farm.medication ? `<div class="card"><b>Megjegyzés az itatásról:</b> ${esc(d.farm.medication)}<div class="ro">Beírta: ${esc(d.farm.user_name || '–')}</div></div>` : ''}
-  ${d.silos.length || d.gas ? `<h3>Siló és gáz</h3>${siloBars(d.silos)}${d.gas ? gasBar(d.gas) : ''}` : ''}
+  ${d.silos.length || d.gas ? `<h3>Siló és gáz</h3><div class="tapc" data-tr="gas" role="button" tabindex="0">${siloBars(d.silos)}${d.gas ? gasBar(d.gas) : ''}</div>` : ''}
+  <button class="btn sec" id="trall" style="width:100%;margin-top:14px">${ic('rep')} Összes grafikon</button>
   <div id="pht"></div>
   ${isMgr() ? moodCard(moods) : ''}`);
   photoStrip($('#pht'), d.today, 'Mai fotók');
+  // koppintásra grafikon: a kártya (és azon belül az érték) dönti el, melyik
+  document.querySelectorAll('.tapc[data-tr]').forEach(c => { const go = e => { if (e.target.closest('a')) return; const v = e.target.closest('[data-tr]'); openTrend(v.dataset.tr, c.dataset.st || ''); };
+    c.onclick = go; c.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTrend(c.dataset.tr, c.dataset.st || ''); } }; });
+  const ta = $('#trall'); if (ta) ta.onclick = () => openTrend('dead');
 }
+// ---------- Grafikon lap (a Ma oldal kártyáira koppintva) ----------
+const TR_TABS = [['dead', 'Elhullás'], ['water', 'Víz'], ['clim', 'Klíma'], ['gas', 'Gáz és táp']];
+async function openTrend(tab = 'dead', stall = '') {
+  let t; try { t = await api('/trend'); } catch (e) { return toast(e.message, true); }
+  if (!t) return toast('Nincs aktív rotáció.', true);
+  document.querySelectorAll('.sheet').forEach(x => x.remove());
+  const d = document.createElement('div'); d.className = 'sheet'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Grafikonok');
+  document.body.appendChild(d); document.body.classList.add('noscroll');
+  const close = () => { d.remove(); document.body.classList.remove('noscroll'); window.removeEventListener('hashchange', close); };
+  window.addEventListener('hashchange', close);
+  const render = () => {
+    const S1 = stall ? t.stalls.find(s => s.id === stall) : null, src = S1 || t.total, who = S1 ? S1.name : 'Összes istálló';
+    const day = i => `${i}. nap · ${shortDay(t.dates[i])}`;
+    const xs = (xmax, W) => xmax <= 10 ? 1 : xmax <= 21 ? (W < 480 ? 3 : 2) : W < 480 ? 7 : 5;
+    const nz = a => a && a.some(v => v != null);
+    const tbl = (head, rows) => rows.length ? `<div class="scroll" style="margin-top:12px"><table><thead><tr>${head.map((h, k) => `<th${k ? ' class="n"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : '';
+    const rowsOf = (cols) => t.dates.map((_, i) => i).reverse().filter(i => cols.some(c => c[i] != null)).map(i => `<tr><td style="white-space:nowrap">${i}. · ${esc(shortDay(t.dates[i]))}</td>${cols.map(c => `<td class="n">${c.f(c[i])}</td>`).join('')}</tr>`);
+    const col = (a, f) => Object.assign(a.slice(), { f });
+    const charts = []; let body = '';
+    const fig = (id, h = 240) => `<div class="fig" style="height:${h}px"><svg id="${id}"></svg></div>`;
+    const leg = items => `<div class="legend">${items.map(([c, l, k]) => `<span><i class="lg ${k || ''}" style="--c:${c}"></i>${l}</span>`).join('')}</div>`;
+    if (tab === 'dead') {
+      const tot = src.dead.reduce((a, v) => a + (v || 0), 0);
+      body += `<h3>Napi elhullás, db</h3><p class="muted">${who}: eddig összesen ${num(tot)} db. A szaggatott vonal a korábbi rotációk szokásos értéke ennyi madárra, ebben a korban.</p>${fig('tc1')}
+        ${leg([['var(--gold)', 'elhullás (db)'], ['var(--mute)', 'szokásos', 'dash']])}`;
+      charts.push(['tc1', [{ data: src.dead, color: 'var(--gold)', bars: 1, name: 'Elhullás' }, { data: src.expected, color: 'var(--mute)', dash: 1, w: 2, name: 'Szokásos' }],
+        { x0: 0, xs, ystep: m => m > 200 ? 50 : m > 80 ? 20 : m > 40 ? 10 : m > 16 ? 5 : m > 6 ? 2 : 1, yfmt: v => num(v), vfmt: v => num(v) + ' db', tip: day }]);
+      if (!S1) {
+        body += `<h3>Összes elhullás a betelepítés óta, %</h3><p class="muted">A mostani rotáció${t.total.best_name ? `, a legjobb (${esc(t.total.best_name)})` : ''}${nz(t.total.avg_cum) ? ' és a korábbiak átlaga' : ''} ugyanezen a napon.</p>${fig('tc2')}
+          ${leg([['var(--gold)', 'most'], ...(t.total.best_name ? [['var(--night)', 'legjobb']] : []), ...(nz(t.total.avg_cum) ? [['var(--mute)', 'átlag', 'dash']] : [])])}`;
+        charts.push(['tc2', [...(nz(t.total.avg_cum) ? [{ data: t.total.avg_cum, color: 'var(--mute)', dash: 1, w: 2, name: 'Átlag' }] : []), ...(t.total.best_cum ? [{ data: t.total.best_cum, color: 'var(--night)', w: 2, name: 'Legjobb' }] : []), { data: t.total.cum_pct, color: 'var(--gold)', w: 3, name: 'Most' }],
+          { x0: 0, xs, ystep: m => m > 4 ? 1 : m > 2 ? .5 : m > .8 ? .25 : .1, yfmt: v => num(v, v % 1 ? 2 : 0) + '%', vfmt: v => num(v, 2) + '%', tip: day }]);
+      }
+      body += tbl(['Nap', 'Bak', 'Tojó', 'Össz.', 'Szokásos'], rowsOf([col(src.dead_m, num), col(src.dead_f, num), col(src.dead, v => v == null ? '–' : `<b>${num(v)}</b>`), col(src.expected, v => v == null ? '–' : num(v))]).filter(r => !/^(<tr><td[^>]*>[^<]*<\/td>)(<td class="n">–<\/td>){3}/.test(r)));
+    }
+    if (tab === 'water') {
+      body += `<h3>Napi vízfogyás, liter</h3><p class="muted">${who}. A vízóra-állások különbségéből; a szaggatott vonal a norma (a takarmány kétszerese).</p>${fig('tc1')}
+        ${leg([['var(--night)', 'víz (l)'], ['var(--mute)', 'norma', 'dash']])}`;
+      charts.push(['tc1', [{ data: src.water_norm, color: 'var(--mute)', dash: 1, w: 2, name: 'Norma' }, { data: src.water, color: 'var(--night)', w: 2.5, name: 'Víz' }, { data: src.water, color: 'var(--night)', dots: 1, r: 3 }],
+        { x0: 0, xs, ystep: m => m > 20000 ? 5000 : m > 8000 ? 2000 : m > 4000 ? 1000 : m > 2000 ? 500 : m > 800 ? 200 : 100, yfmt: v => num(v), vfmt: v => num(v) + ' l', tip: day }]);
+      const alive = S1 ? S1.alive : t.stalls.reduce((a, s) => a.map((v, i) => v + (s.alive[i] || 0)), Array(t.dates.length).fill(0));
+      body += tbl(['Nap', 'Víz, l', 'Norma, l', 'ml/madár'], rowsOf([col(src.water, v => v == null ? '–' : `<b>${num(v)}</b>`), col(src.water_norm.map((v, i) => src.water[i] == null ? null : v), v => v == null ? '–' : num(v)), col(src.water.map((v, i) => v == null || !alive[i] ? null : v / alive[i] * 1000), v => v == null ? '–' : num(v))]));
+    }
+    if (tab === 'clim') {
+      const list = S1 ? [S1] : t.stalls, tg = t.temp_target;
+      const temps = list.flatMap(s => [...s.tam, ...s.tpm, ...s.tmin]).concat(tg).filter(v => v != null);
+      const lo = Math.floor((Math.min(...temps, 30) - 1) / 2) * 2, hi = Math.ceil((Math.max(...temps, 20) + 1) / 2) * 2;
+      const cols = ['var(--gold)', 'var(--night)', 'var(--ok)'];
+      body += `<h3>Hőmérséklet, °C</h3><p class="muted">A pontok a reggeli és a délutáni mérések, a folytonos vonal a kettő átlaga, a szaggatott vonal a cél hőmérséklet.</p>${fig('tc1')}
+        ${leg([['var(--mute)', 'cél', 'dash'], ...list.map((s, k) => [cols[k % 3], esc(s.name)])])}`;
+      const ser = [{ data: tg, color: 'var(--mute)', dash: 1, w: 2, name: 'Cél', fmt: v => num(v, 1) + ' °C' }];
+      list.forEach((s, k) => { const avg = s.tam.map((v, i) => { const a = [v, s.tpm[i]].filter(x => x != null); return a.length ? a.reduce((p, q) => p + q, 0) / a.length : null; });
+        ser.push({ data: avg, color: cols[k % 3], w: 2 }, { data: s.tam, color: cols[k % 3], dots: 1, r: 3.5, name: s.name + ' reggel' }, { data: s.tpm, color: cols[k % 3], dots: 1, r: 3, name: s.name + ' délután' }); });
+      charts.push(['tc1', ser, { x0: 0, xs, ymin: lo, ymax: hi, ystep: m => m > 12 ? 4 : 2, yfmt: v => num(v), vfmt: v => num(v, 1) + ' °C', tip: day }]);
+      body += `<h3>Páratartalom, %</h3><p class="muted">A sáv az ajánlott 50–70%.</p>${fig('tc2', 200)}${leg(list.map((s, k) => [cols[k % 3], esc(s.name)]))}`;
+      charts.push(['tc2', [{ band: t.hum_range, color: 'var(--ok)', data: [] }, ...list.flatMap((s, k) => [{ data: s.hum, color: cols[k % 3], w: 2, name: s.name }, { data: s.hum, color: cols[k % 3], dots: 1, r: 3 }])],
+        { x0: 0, xs, ymin: 20, ymax: 100, ystep: () => 20, yfmt: v => num(v) + '%', vfmt: v => num(v) + '%', tip: day }]);
+      const one = list.length === 1 ? list[0] : null;
+      body += one ? tbl(['Nap', 'Reggel', 'Délután', 'Min.', 'Pára', 'Cél'], rowsOf([col(one.tam, v => v == null ? '–' : num(v, 1)), col(one.tpm, v => v == null ? '–' : num(v, 1)), col(one.tmin, v => v == null ? '–' : num(v, 1)), col(one.hum, v => v == null ? '–' : num(v) + '%'), col(tg.map((v, i) => one.tam[i] == null && one.tpm[i] == null && one.hum[i] == null ? null : v), v => v == null ? '–' : num(v, 1))]))
+        : '<p class="muted">Válassz fent egy istállót a napi táblázathoz.</p>';
+    }
+    if (tab === 'gas') {
+      body += `<h3>Napi gázfogyás, m³</h3><p class="muted">A gázóra-állások különbségéből, az egész telepre.</p>${fig('tc1', 220)}`;
+      charts.push(['tc1', [{ data: t.total.gas, color: 'var(--gold)', w: 2.5, name: 'Gáz' }, { data: t.total.gas, color: 'var(--gold)', dots: 1, r: 3 }], { x0: 0, xs, ystep: m => m > 2000 ? 500 : m > 800 ? 200 : m > 400 ? 100 : m > 160 ? 50 : m > 60 ? 20 : 10, yfmt: v => num(v), vfmt: v => num(v) + ' m³', tip: day }]);
+      if (nz(t.total.tank)) { body += `<h3>Gáztartály, %</h3>${fig('tc2', 200)}`;
+        charts.push(['tc2', [{ data: t.total.tank, color: 'var(--gold)', w: 2.5, name: 'Tartály' }, { data: t.total.tank, color: 'var(--gold)', dots: 1, r: 3 }], { x0: 0, xs, ymax: 100, ystep: () => 25, yfmt: v => num(v) + '%', vfmt: v => num(v) + '%', tip: day }]); }
+      const sl = t.silos.filter(s => nz(s.level));
+      if (sl.length) { const cols = ['var(--night)', 'var(--gold)', 'var(--ok)', 'var(--mute)'];
+        body += `<h3>Táp a silókban, tonna</h3><p class="muted">A silóleolvasások szerint.</p>${fig('tc3', 220)}${leg(sl.map((s, k) => [cols[k % 4], esc(s.name)]))}`;
+        charts.push(['tc3', sl.flatMap((s, k) => [{ data: s.level, color: cols[k % 4], w: 2.5, name: s.name }, { data: s.level, color: cols[k % 4], dots: 1, r: 3 }]), { x0: 0, xs, ystep: m => m > 20 ? 5 : m > 8 ? 2 : 1, yfmt: v => num(v), vfmt: v => num(v, 1) + ' t', tip: day }]); }
+      body += tbl(['Nap', 'Gáz, m³', 'Tartály', ...sl.map(s => esc(s.name) + ', t')], rowsOf([col(t.total.gas, v => v == null ? '–' : num(v)), col(t.total.tank, v => v == null ? '–' : num(v) + '%'), ...sl.map(s => col(s.level, v => v == null ? '–' : num(v, 1)))]));
+    }
+    d.innerHTML = `<div class="shd"><button class="shx" aria-label="Bezár">Kész</button><b>Grafikonok</b><span>${esc(t.rotation.name)} · ${t.rotation.day}. nap</span></div>
+      <div class="shb"><div class="tabs" id="trt">${TR_TABS.map(([k, l]) => `<button data-k="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>
+      ${tab !== 'gas' && t.stalls.length > 1 ? `<div class="chips" id="trs"><button data-s="" aria-pressed="${!stall}">Összes</button>${t.stalls.map(s => `<button data-s="${esc(s.id)}" aria-pressed="${s.id === stall}">${esc(s.name)}</button>`).join('')}</div>` : ''}
+      ${body}<p class="muted" style="margin:14px 0 30px">Érintsd meg vagy húzd végig az ujjad a grafikonon a napi értékekért.</p></div>`;
+    d.querySelector('.shx').onclick = close;
+    d.querySelectorAll('#trt button').forEach(b => b.onclick = () => { tab = b.dataset.k; render(); d.querySelector('.shb').scrollTop = 0; });
+    d.querySelectorAll('#trs button').forEach(b => b.onclick = () => { stall = b.dataset.s; render(); });
+    requestAnimationFrame(() => charts.forEach(([id, ser, o]) => { const el = d.querySelector('#' + id); if (el) lineChart(el, ser, o); }));
+  };
+  render();
+}
+
 function siloBars(silos) {
   return silos.map(s => { const pct = s.level_t != null ? Math.min(100, s.level_t / s.capacity_t * 100) : 0; const low = s.days_left != null && s.days_left < 4;
     return `<div class="silo"><div class="r"><span>${esc(s.name)}: ${s.level_t == null ? 'nincs mérés' : num(s.level_t, 1) + ' t'}</span><b class="${low ? 'up' : ''}" style="${low ? 'color:var(--red)' : ''}">${s.days_left == null ? '' : 'kb. ' + num(s.days_left, 1) + ' nap'}</b></div><div class="bar"><i style="width:${pct}%;background:${low ? 'var(--red)' : 'var(--straw)'}"></i></div></div>`; }).join('');
@@ -526,27 +615,50 @@ async function vBea() {
 
 // ---------- Elemzés ----------
 function lineChart(svg, series, opt) {
+  let geo = null;
   const draw = () => {
     const W = svg.clientWidth, H = svg.clientHeight; if (!W) return;
     const L = 44, R = opt.right ?? 12, T = 10, B = 26, iw = W - L - R, ih = H - T - B;
     const xmax = Math.max(2, ...series.map(s => s.data.length)) - 1;
-    const ymax = opt.ymax || Math.max(0.1, ...series.flatMap(s => s.data.filter(v => v != null))) * 1.08;
-    const x = i => L + i / xmax * iw, y = v => T + ih - v / ymax * ih;
+    const vals = series.flatMap(s => s.data.filter(v => v != null));
+    const ymin = opt.ymin ?? 0;
+    const ymax = opt.ymax || Math.max(ymin + 0.1, ...vals) * (ymin ? 1.03 : 1.08);
+    const x = i => L + i / xmax * iw, y = v => T + ih - (v - ymin) / (ymax - ymin) * ih;
     let g = '';
-    const step = opt.ystep(ymax);
-    for (let v = 0; v <= ymax + 1e-9; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${opt.yfmt(v)}</text>`;
-    const xs = W < 480 && xmax > 28 ? 14 : 7;
+    const step = opt.ystep(ymax - ymin);
+    for (let v = ymin; v <= ymax + 1e-9; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${opt.yfmt(v)}</text>`;
+    const xs = opt.xs ? opt.xs(xmax, W) : W < 480 && xmax > 28 ? 14 : 7;
     for (let i = 0; i <= xmax; i += xs) g += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${i + (opt.x0 ?? 1)}.</text>`;
     for (const s of series) {
-      if (s.dots) { s.data.forEach((v, i) => { if (v != null) g += `<circle cx="${x(i)}" cy="${y(v)}" r="4.5" fill="${s.color}"/>`; }); continue; }
+      if (s.band) { g += `<rect x="${L}" width="${iw}" y="${y(Math.min(ymax, s.band[1]))}" height="${Math.max(0, y(Math.max(ymin, s.band[0])) - y(Math.min(ymax, s.band[1])))}" fill="${s.color}" opacity=".12"/>`; continue; }
+      if (s.bars) { const bw = Math.max(2, Math.min(18, iw / (xmax + 1) - 2));
+        s.data.forEach((v, i) => { if (!v) return; const h = Math.max(v > 0 ? 2 : 0, y(ymin) - y(v)), rx = Math.min(4, bw / 2, h / 2);
+          g += `<path d="M${(x(i) - bw / 2).toFixed(1)} ${y(ymin)}v${-(h - rx)}q0 ${-rx} ${rx} ${-rx}h${bw - 2 * rx}q${rx} 0 ${rx} ${rx}v${h - rx}z" fill="${s.color}"/>`; }); continue; }
+      if (s.dots) { s.data.forEach((v, i) => { if (v != null) g += `<circle cx="${x(i)}" cy="${y(v)}" r="${s.r || 4.5}" fill="${s.color}" stroke="var(--card)" stroke-width="1.5"/>`; }); continue; }
       const p = s.data.map((v, i) => v == null ? null : [x(i), y(v)]).filter(Boolean);
+      if (p.length === 1 && opt.tip) g += `<circle cx="${p[0][0]}" cy="${p[0][1]}" r="4" fill="${s.color}"/>`;
       if (p.length < 2) continue;
-      g += `<path d="${p.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join('')}" fill="none" stroke="${s.color}" stroke-width="${s.w || 1.5}" ${s.dash ? 'stroke-dasharray="5 4"' : ''} ${s.op ? `stroke-opacity="${s.op}"` : ''}/>`;
-      if (s.label) { const q = p[p.length - 1]; g += `<text x="${Math.min(q[0] + 6, W - 4)}" y="${q[1] + 4}" style="fill:${s.color};font-weight:600" text-anchor="${q[0] + 60 > W ? 'end' : 'start'}">${esc(s.label)}</text>`; }
+      g += `<path d="${p.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join('')}" fill="none" stroke="${s.color}" stroke-width="${s.w || 1.5}" stroke-linejoin="round" stroke-linecap="round" ${s.dash ? 'stroke-dasharray="5 4"' : ''} ${s.op ? `stroke-opacity="${s.op}"` : ''}/>`;
+      if (s.label) { const q = p[p.length - 1]; g += `<text x="${Math.min(q[0] + 6, W - 4)}" y="${q[1] + 4}" style="fill:var(--ink);font-weight:600" text-anchor="${q[0] + 60 > W ? 'end' : 'start'}">${esc(s.label)}</text>`; }
     }
-    svg.innerHTML = g;
+    g += '<g class="tipg"></g>';
+    svg.innerHTML = g; geo = { x, y, L, R, T, ih, W, xmax, iw };
   };
   draw(); new ResizeObserver(draw).observe(svg);
+  if (!opt.tip) return;
+  // érintésre / egérrel: függőleges vonal és a nap összes értéke
+  const show = ev => { if (!geo) return; const r = svg.getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+    const i = Math.max(0, Math.min(geo.xmax, Math.round((px - geo.L) / geo.iw * geo.xmax))), rows = series.filter(s => s.name && s.data[i] != null);
+    const tg = svg.querySelector('.tipg'); if (!tg) return;
+    const lines = [opt.tip(i), ...rows.map(s => `${s.name}: ${(s.fmt || opt.vfmt)(s.data[i])}`)];
+    const bw = Math.max(...lines.map(t => t.length)) * 7.4 + 16, bh = lines.length * 18 + 10, bx = geo.x(i) + 10 + bw > geo.W - 4 ? geo.x(i) - 10 - bw : geo.x(i) + 10;
+    tg.innerHTML = `<line x1="${geo.x(i)}" x2="${geo.x(i)}" y1="${geo.T}" y2="${geo.T + geo.ih}" stroke="var(--mute)" stroke-dasharray="3 3"/>` +
+      rows.filter(s => !s.bars && !s.band).map(s => `<circle cx="${geo.x(i)}" cy="${geo.y(s.data[i])}" r="4.5" fill="${s.color}" stroke="var(--card)" stroke-width="2"/>`).join('') +
+      `<rect x="${bx}" y="${geo.T}" width="${bw}" height="${bh}" rx="8" fill="var(--card2)" stroke="var(--line)"/>` +
+      lines.map((t, k) => `<text x="${bx + 8}" y="${geo.T + 20 + k * 18}" style="fill:${k ? 'var(--ink)' : 'var(--mute)'};font-size:13px${k ? '' : ';font-weight:600'}" text-anchor="start">${esc(t)}</text>`).join(''); };
+  svg.addEventListener('pointerdown', show); svg.addEventListener('pointermove', show); svg.addEventListener('touchmove', e => { show(e); }, { passive: true });
+  svg.addEventListener('pointerleave', () => { const tg = svg.querySelector('.tipg'); if (tg) tg.innerHTML = ''; });
+  svg.style.touchAction = 'pan-y';
 }
 async function vEle() {
   const a = await api('/analysis');

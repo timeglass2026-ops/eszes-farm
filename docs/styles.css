@@ -268,3 +268,20 @@ ul.wl{margin:8px 0 0;padding-left:18px;font-size:15px;line-height:1.45}ul.wl li{
 .sct td.sm{background:rgba(200,55,31,.14)}
 .tn{color:#7fd08f}.td{color:#f0b24a}.ts{opacity:.75}.tm{color:#ef8a76}
 .sct td.lr{color:#ff7a66;font-weight:600}.sct td.lw{color:#f0b24a;font-weight:600}
+/* grafikon lap (Ma oldal kártyáira koppintva) */
+body.noscroll{overflow:hidden}
+.sheet{position:fixed;inset:0;z-index:40;background:var(--bg);display:flex;flex-direction:column;animation:shup .22s ease-out}
+@keyframes shup{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+.shd{display:flex;align-items:baseline;gap:10px;padding:calc(12px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));background:var(--bar);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);box-shadow:0 .5px 0 var(--line)}
+.shd b{font-size:19px;color:var(--ink2)}.shd span{color:var(--mute);font-size:14px;flex:1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shx{order:3;border:0;background:none;color:var(--gold);font:600 17px var(--font);cursor:pointer;padding:4px 0 4px 6px}
+.shb{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 max(16px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(16px,env(safe-area-inset-left));max-width:760px;width:100%;margin:0 auto}
+.shb h3{margin-top:18px}
+.chips button{border:0;background:var(--fill);color:var(--ink);border-radius:999px;padding:6px 12px;font:500 14px var(--font);cursor:pointer}
+.chips button[aria-pressed=true]{background:var(--gold);color:#000;font-weight:600}
+.lg{display:inline-block;width:14px;height:3px;border-radius:2px;background:var(--c);margin-right:6px;vertical-align:middle}
+.lg.dash{background:repeating-linear-gradient(90deg,var(--c) 0 4px,transparent 4px 7px)}
+.tapc{cursor:pointer;position:relative}
+.tapc::after{content:'';position:absolute;right:10px;top:12px;width:14px;height:14px;opacity:.55;background:no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a99a74' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 19h16M7 15l4-5 3 3 5-7'/%3E%3C/svg%3E")}
+.tapc:active{background:var(--card2)}
+.sts a{color:var(--gold);text-decoration:none;font-weight:500}

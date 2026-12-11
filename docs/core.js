@@ -297,6 +297,40 @@ function dashboard(T, today, hourNow) {
       expected_today: stallOut.reduce((a, s) => a + (s.expected_today || 0), 0) || null, gas_today: gasToday, gas_avg: gasAvg,
       water_today: stallOut.some(s => s.water_today != null) ? stallOut.reduce((a, s) => a + (s.water_today || 0), 0) : null } };
 }
+// napi idősorok a mostani rotációra (a Ma oldal grafikonjaihoz), index = életnap (0 = betelepítés napja)
+function trend(T, today) {
+  const rot = activeRot(T); if (!rot) return null;
+  const D = Math.max(1, diffDays(today, rot.start_date)), norms = mortNorms(T), nul = () => Array(D + 1).fill(null);
+  const dateOf = i => addDays(rot.start_date, i), idx = d => { const i = diffDays(d, rot.start_date); return i >= 0 && i <= D ? i : -1; };
+  const series = allSeries(T), cur = series.find(s => s.id === rot.id), ms = cur && cur.placed ? cur.placed_male / cur.placed : .5;
+  const done = series.filter(s => !s.active && !s.incomplete && s.days >= 30 && s.placed), best = done.length ? done.reduce((p, c) => p.pct < c.pct ? p : c) : null;
+  const avg = baseline(series, rot.id).avgCum;
+  const stalls = T.stalls.filter(s => s.rotation_id === rot.id).sort((a, b) => a.name.localeCompare(b.name, 'hu')).map(s => {
+    const o = { id: s.id, name: s.name, dead: nul(), dead_m: nul(), dead_f: nul(), expected: nul(), alive: nul(), water: nul(), water_norm: nul(), tam: nul(), tpm: nul(), tmin: nul(), hum: nul() };
+    const mine = T.entries.filter(e => e.stall_id === s.id).sort((a, b) => a.date < b.date ? -1 : 1);
+    for (let i = 0; i <= D; i++) { const al = stallCount(T, s, dateOf(i)); o.alive[i] = al;
+      if (i >= 1 && al > 0) { const b = norms.bands[bandOf(i)]; if (b && b.med != null) o.expected[i] = b.med * al; o.water_norm[i] = al * targetWaterDay(T, i, ms); } }
+    for (const e of mine) { const i = idx(e.date); if (i < 0) continue;
+      o.dead_m[i] = e.dead_male; o.dead_f[i] = e.dead_female; o.dead[i] = e.dead_male + e.dead_female;
+      o.tam[i] = e.temp_am; o.tpm[i] = e.temp_pm; o.tmin[i] = e.temp_min; o.hum[i] = e.hum; }
+    for (const u of meterUsage(mine.filter(e => e.water_meter != null), 'water_meter')) { const i = idx(u.date); if (i >= 0) o.water[i] = u.use; }
+    return o; });
+  const sum = k => { const a = nul(); for (let i = 0; i <= D; i++) { const v = stalls.map(s => s[k][i]).filter(x => x != null); if (v.length) a[i] = v.reduce((p, q) => p + q, 0); } return a; };
+  const dead = sum('dead'), cum = nul(); let acc = 0;
+  for (let i = 1; i <= D; i++) { if (dead[i] != null) acc += dead[i]; cum[i] = cur && cur.placed ? acc / cur.placed * 100 : null; }
+  const lastDead = dead.reduce((p, v, i) => v != null ? i : p, 0); for (let i = lastDead + 1; i <= D; i++) cum[i] = null;
+  const frows = T.farm.filter(f => f.rotation_id === rot.id).sort((a, b) => a.date < b.date ? -1 : 1);
+  const gas = nul(), tank = nul();
+  for (const u of meterUsage(frows.filter(f => f.gas_meter != null), 'gas_meter')) { const i = idx(u.date); if (i >= 0) gas[i] = u.use; }
+  for (const f of frows) { const i = idx(f.date); if (i >= 0 && f.gas_tank_pct != null) tank[i] = f.gas_tank_pct; }
+  const silos = T.silos.filter(s => s.active).sort((a, b) => a.name.localeCompare(b.name, 'hu')).map(s => { const lv = nul();
+    for (const r of T.siloReadings.filter(r => r.silo_id === s.id)) { const i = idx(r.date); if (i >= 0) lv[i] = r.level_t; } return { name: s.name, capacity_t: s.capacity_t, level: lv }; });
+  const pick = arr => Array.from({ length: D + 1 }, (_, i) => i >= 1 && arr && arr[i - 1] != null ? arr[i - 1] : null);
+  return { rotation: { id: rot.id, name: rot.name, start_date: rot.start_date, day: D, placed: cur ? cur.placed : 0 }, dates: Array.from({ length: D + 1 }, (_, i) => dateOf(i)),
+    temp_target: Array.from({ length: D + 1 }, (_, i) => targetTemp(T, i)), hum_range: HUM_RANGE, stalls,
+    total: { dead, dead_m: sum('dead_m'), dead_f: sum('dead_f'), expected: sum('expected'), water: sum('water'), water_norm: sum('water_norm'), cum_pct: cum, best_cum: best ? pick(best.cum) : null, best_name: best ? best.name : null, avg_cum: avg.length ? pick(avg) : null, gas, tank },
+    silos };
+}
 function std(T) { const by = { M: [], F: [] }; for (const r of [...T.growth].sort((a, b) => a.week - b.week)) by[r.sex][r.week - 1] = r; by.M = by.M.filter(Boolean); by.F = by.F.filter(Boolean); return by; }
 function targetWeight(s, sex, day) {
   const a = s[sex]; if (!a.length) return null; const w = day / 7;
@@ -712,6 +746,7 @@ async function api(path, opt = {}) {
     return { me: me(), today: n.date, users: users(), rotation: rot, stalls: rot ? T.stalls.filter(s => s.rotation_id === rot.id).sort((a, b) => a.name.localeCompare(b.name, 'hu')) : [],
       silos: T.silos.filter(s => s.active), settings: S.isOwner ? T.settings : { ...T.settings, gas_price: null }, phases: T.phases }; }
   if (R('GET', /^\/dashboard$/)) return cached('dash' + n.date + n.hour, () => dashboard(T, n.date, n.hour));
+  if (R('GET', /^\/trend$/)) return cached('trend' + n.date, () => trend(T, n.date));
   if (R('GET', /^\/recommendations$/)) return { items: cached('rec' + n.date + n.hour, () => recommendations(T, n.date, n.hour)), ai: null };
   if (R('GET', /^\/analysis$/)) { const rot = activeRot(T); const series = allSeries(T); return { rotations: series, avg_cum: baseline(series, null).avgCum, norms: mortNorms(T), growth: growth(T, rot), feed: feedPlan(T, rot, n.date), weekly: rot ? weeklyKpis(T, rot, n.date).weeks : [], rotation: rot }; }
   if (R('GET', /^\/entries$/)) {
