@@ -82,7 +82,7 @@ const NAV = [['ma', 'Ma'], ['rog', 'Rögzítés'], ['fel', 'Feladatok'], ['bea',
 function shell(inner) {
   const b = S.boot, r = b.rotation;
   const day = r ? Math.round((Date.parse(b.today) - Date.parse(r.start_date)) / 864e5) : null;
-  const navKey = ['naplo', 'beall', 'vet', 'szall', 'fert', 'zaro'].includes(S.view) ? 'tob' : S.view;
+  const navKey = ['naplo', 'beall', 'vet', 'szall', 'fert', 'zaro', 'heti'].includes(S.view) ? 'tob' : S.view;
   $('#app').innerHTML = `<header class="top"><div class="in"><img src="${MARK}" alt="">
     <div><div class="t">${shortDay(b.today)}${r && day >= 0 ? ` · ${day}. nap` : ''}</div>
     <div class="s">${r ? `Rotáció: ${esc(r.name)} · betelepítés <span style="white-space:nowrap">${huDate(r.start_date).slice(6)}</span>` : 'Nincs aktív rotáció'}</div></div>
@@ -99,8 +99,8 @@ async function route(keep) {
   if (v !== 'szia') S.first = false;
   if (S.pushOk === undefined) { try { S.pushOk = new URLSearchParams(location.search).has('emu') && !new URLSearchParams(location.search).has('gate') ? true : (await api('/push')).done; } catch { S.pushOk = true; } }
   if (!S.pushOk) { S.view = 'ert'; if (keep !== true) loading(); try { await vErt(); } catch (e) { shell(`<div class="empty">${esc(e.message)}</div>`); } return; }
-  S.view = ['szia', 'ma', 'rog', 'fel', 'bea', 'ele', 'tob', 'naplo', 'beall', 'vet', 'szall', 'fert', 'zaro'].includes(v) ? v : 'ma';
-  if (S.view === 'naplo' && !isMgr()) S.view = 'tob';
+  S.view = ['szia', 'ma', 'rog', 'fel', 'bea', 'ele', 'tob', 'naplo', 'beall', 'vet', 'szall', 'fert', 'zaro', 'heti'].includes(v) ? v : 'ma';
+  if ((S.view === 'naplo' || S.view === 'heti') && !isMgr()) S.view = 'tob';
   if (keep !== true) loading();
   S.dirty = false;
   try { await VIEWS[S.view]();
@@ -751,10 +751,10 @@ function weekCards(ws) { if (!ws || !ws.length) return '<p class="muted">Még ni
 // ---------- Több ----------
 async function vTob() {
   const me = S.boot.me;
-  const LI = { zaro: 'rep', naplo: 'log', vet: 'vet', szall: 'truck', fert: 'clean', beall: 'gear' };
+  const LI = { heti: 'rep', zaro: 'rep', naplo: 'log', vet: 'vet', szall: 'truck', fert: 'clean', beall: 'gear' };
   const lnk = ([h, t, d]) => `<a class="lnk" href="#${h}">${ic(LI[h], 'big')}<span><b>${t}</b><small>${d}</small></span><i>›</i></a>`;
   shell(`<h2>Több</h2>
-  <h3>Jelentések</h3><div class="lnks">${[['zaro', 'Rotáció összesítő', 'Minden adat egy oldalon, nyomtatható'], ...(isMgr() ? [['naplo', 'Napló', 'Ki, mit, mikor írt be']] : [])].map(lnk).join('')}</div>
+  <h3>Jelentések</h3><div class="lnks">${[['zaro', 'Rotáció összesítő', 'Minden adat egy oldalon, nyomtatható'], ...(isMgr() ? [['heti', 'Heti jelentés (Excel)', 'A hét minden adata egy Excel-fájlban'], ['naplo', 'Napló', 'Ki, mit, mikor írt be']] : [])].map(lnk).join('')}</div>
   <h3>Telep</h3><div class="lnks">${[['vet', 'Állatorvosi napló', 'Kezelés, vakcina, várakozási idő'], ['szall', 'Takarmányszállítások', 'Szállítólevelek, mennyiségek'], ['fert', 'Takarítás, fertőtlenítés', 'Lista két rotáció között']].map(lnk).join('')}</div>
   <h3>Fiók</h3><div class="lnks">${lnk(['beall', isMgr() ? 'Beállítások' : 'Profilom', isMgr() ? 'Dolgozók, rotációk, silók, határok' : 'Jelszócsere, a csapat'])}</div>
 
@@ -969,7 +969,112 @@ async function vZaro() {
   $('#zp').onclick = () => window.print();
 }
 
-const VIEWS = { ert: vErt, szia: vSzia, ma: vMa, rog: vRog, fel: vFel, bea: vBea, ele: vEle, tob: vTob, naplo: vNaplo, beall: vBeall, vet: vVet, szall: vSzall, fert: vFert, zaro: vZaro };
+// ---------- Heti jelentés Excelben (csak tulaj és telepvezető) ----------
+let xlsxLib = null;
+function loadXlsx() {
+  if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  return xlsxLib || (xlsxLib = new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'vendor/exceljs.min.js'; s.onload = () => ok(window.ExcelJS); s.onerror = () => { xlsxLib = null; no(new Error('Az Excel-modul nem töltődött be. Van internet?')); }; document.head.appendChild(s); }));
+}
+async function vHeti() {
+  if (!isMgr()) return shell('<h2>Heti jelentés</h2><div class="empty">Ezt csak a tulaj és a telepvezető látja.</div>');
+  const rots = (await api('/rotations')).filter(r => r.stalls), rid = S.hrot && rots.some(r => r.id === S.hrot) ? S.hrot : (rots.find(r => r.active) || rots[0] || {}).id;
+  if (!rid) return shell('<h2>Heti jelentés</h2><div class="empty">Még nincs rotáció.</div>');
+  let r = await api('/week-report?rot=' + encodeURIComponent(rid) + '&week=' + encodeURIComponent(S.hweek || ''));
+  if (S.hweek && S.hweek !== 'all' && !r.weeks.some(w => String(w.week) === String(S.hweek))) { S.hweek = ''; r = await api('/week-report?rot=' + encodeURIComponent(rid)); }
+  if (!S.hweek) { const dn = r.weeks.filter(w => w.done).slice(-1)[0]; if (dn && r.rotation.active && dn.week !== r.sel.week) r = await api('/week-report?rot=' + encodeURIComponent(rid) + '&week=' + dn.week); }
+  const sm = r.summary, wk = r.all ? 'all' : String(r.sel.week), k = r.kpis[0] || {}, kv = (l, v, d) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="d">${d || ''}</div></div>`;
+  shell(`<h2>Heti jelentés</h2>
+  <p class="muted">Excel-fájl a hét minden adatával: napi elhullás, víz, klíma, gáz, súly, takarmány, állatorvos, feladatok.${r.owner ? ' A költségek csak a tulaj fájljában szerepelnek.' : ''}</p>
+  <label class="f">Rotáció<select id="hr">${rots.map(x => `<option value="${esc(x.id)}" ${x.id === rid ? 'selected' : ''}>${esc(x.name)}${x.active ? ' (most)' : ''}</option>`).join('')}</select></label>
+  <label class="f">Hét<select id="hw">${r.weeks.map(w => `<option value="${w.week}" ${String(w.week) === wk ? 'selected' : ''}>${w.week}. hét · ${w.from_day}–${w.to_day}. nap · ${huDate(w.from).slice(6)}–${huDate(w.to).slice(6)}${w.done ? '' : ' (folyamatban)'}</option>`).join('')}<option value="all" ${wk === 'all' ? 'selected' : ''}>Az egész rotáció (minden hét)</option></select></label>
+  <div class="card" style="margin-top:10px"><b>${ic('rep')}${r.all ? 'Az egész rotáció' : r.sel.week + '. hét'} · ${huDate(r.sel.from)} – ${huDate(r.sel.to)}</b>
+    <div class="kpis" style="margin-top:8px">${kv('Elhullás', num(sm.dead) + ' db', `${num(sm.mort_pct, 2)}% · bak ${num(sm.dead_male)}, tojó ${num(sm.dead_female)}`)}${kv('Összesen eddig', num(sm.cum_pct, 2) + '%', num(sm.alive_end) + ' madár él')}
+    ${kv('Víz', sm.water_m3 != null ? num(sm.water_m3, 1) + ' m³' : '–', k.water_l_bird != null ? num(k.water_l_bird, 2) + ' l/madár' : '')}${kv('Gáz', sm.gas_m3 != null ? num(sm.gas_m3) + ' m³' : '–', '')}
+    ${!r.all && k.week ? kv('Takarmány', num(k.feed_t, 1) + ' t', num(k.feed_kg_bird, 2) + ' kg/madár' + (k.feed_est ? ' (becsült)' : '')) + kv('Átlagsúly', k.w_mix_g != null ? num(k.w_mix_g / 1000, 3) + ' kg' : '–', k.fcr != null ? 'FCR ' + num(k.fcr, 2) : '') : ''}</div>
+    ${sm.missing.length ? `<p class="muted" style="margin-top:6px">Hiányzó napi adat: ${sm.missing.length} nap/istálló (az Excelben felsorolva).</p>` : ''}</div>
+  <button class="btn w" id="hx" style="margin-top:12px">${ic('rep')}Excel letöltése</button>`);
+  $('#hr').onchange = e => { S.hrot = e.target.value; S.hweek = ''; route(); };
+  $('#hw').onchange = e => { S.hweek = e.target.value; route(true); };
+  $('#hx').onclick = async () => { const b = $('#hx'); b.disabled = true; const t = b.innerHTML; b.textContent = 'Készül az Excel…';
+    try { const fresh = await api('/week-report?rot=' + encodeURIComponent(rid) + '&week=' + wk); await saveXlsx(fresh); } catch (e) { toast(e.message || 'Nem sikerült az Excel.', true); } finally { b.disabled = false; b.innerHTML = t; } };
+}
+async function saveXlsx(r) {
+  const X = await loadXlsx(), wb = new X.Workbook(), GOLD = 'FFB8861B', DARK = 'FF141414', LIGHT = 'FFF7F1E3';
+  wb.creator = 'Eszes Farm'; wb.created = new Date();
+  const D = s => s ? new Date(s + 'T00:00:00Z') : null, thin = { style: 'thin', color: { argb: 'FFD9D2C3' } }, border = { top: thin, left: thin, bottom: thin, right: thin };
+  const period = `${r.rotation.name} · ${r.all ? 'egész rotáció' : r.sel.week + '. hét (' + r.sel.from_day + '–' + r.sel.to_day + '. nap)'} · ${huDate(r.sel.from)} – ${huDate(r.sel.to)}`;
+  // táblázatos munkalap: oszlopok [fejléc, kulcs, szélesség, formátum]
+  function sheet(name, title, cols, rows, opt = {}) {
+    const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 3 }], pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } });
+    ws.columns = cols.map(c => ({ key: c[1], width: c[2] || 12 }));
+    ws.mergeCells(1, 1, 1, Math.max(cols.length, 2)); const t = ws.getCell(1, 1); t.value = title; t.font = { bold: true, size: 14, color: { argb: GOLD } }; t.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: DARK } }; ws.getRow(1).height = 24;
+    ws.mergeCells(2, 1, 2, Math.max(cols.length, 2)); ws.getCell(2, 1).value = period; ws.getCell(2, 1).font = { italic: true, color: { argb: 'FF666666' } };
+    const h = ws.getRow(3); cols.forEach((c, i) => { const cell = h.getCell(i + 1); cell.value = c[0]; cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GOLD } }; cell.alignment = { vertical: 'middle', wrapText: true }; cell.border = border; }); h.height = 30;
+    if (!rows.length) { ws.getCell(4, 1).value = opt.empty || 'Nincs adat erre az időszakra.'; ws.getCell(4, 1).font = { italic: true, color: { argb: 'FF888888' } }; return ws; }
+    rows.forEach((o, ri) => { const row = ws.addRow(cols.map(c => { const v = o[c[1]]; return c[3] === 'date' ? D(v) : v ?? null; }));
+      cols.forEach((c, i) => { const cell = row.getCell(i + 1); cell.border = border; if (ri % 2) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT } };
+        if (c[3] === 'date') cell.numFmt = 'yyyy.mm.dd.'; else if (c[3]) cell.numFmt = c[3]; if (c[4] === 'wrap') cell.alignment = { wrapText: true, vertical: 'top' }; }); });
+    if (opt.total) { const row = ws.addRow(cols.map((c, i) => i === 0 ? 'Összesen' : opt.total.includes(c[1]) ? { formula: `SUBTOTAL(9,${ws.getColumn(i + 1).letter}4:${ws.getColumn(i + 1).letter}${rows.length + 3})`, result: rows.reduce((a, o) => a + (Number(o[c[1]]) || 0), 0) } : null));
+      row.font = { bold: true }; cols.forEach((c, i) => { const cell = row.getCell(i + 1); cell.border = { top: { style: 'medium', color: { argb: GOLD } } }; if (c[3] && c[3] !== 'date') cell.numFmt = c[3]; }); }
+    ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: rows.length + 3, column: cols.length } };
+    return ws;
+  }
+  const I = '#,##0', F1 = '#,##0.0', F2 = '#,##0.00', F3 = '0.000', P = '0.00"%"';
+  // 1. Összesítő
+  const ws = wb.addWorksheet('Összesítő', { pageSetup: { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } });
+  ws.columns = [{ width: 34 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 }];
+  ws.mergeCells('A1:F1'); Object.assign(ws.getCell('A1'), { value: 'Eszes Farm · Heti jelentés' }); ws.getCell('A1').font = { bold: true, size: 18, color: { argb: GOLD } }; ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: DARK } }; ws.getRow(1).height = 30;
+  ws.mergeCells('A2:F2'); ws.getCell('A2').value = period; ws.getCell('A2').font = { bold: true, size: 12 };
+  ws.mergeCells('A3:F3'); ws.getCell('A3').value = `Betelepítés: ${huDate(r.rotation.start_date)} · Betelepített: ${num(r.rotation.placed)} madár · Készítette: ${r.by}, ${huDate(r.generated)}`; ws.getCell('A3').font = { color: { argb: 'FF666666' } };
+  let y = 5; const sec = t => { ws.mergeCells(y, 1, y, 6); const c = ws.getCell(y, 1); c.value = t; c.font = { bold: true, size: 12, color: { argb: GOLD } }; c.border = { bottom: { style: 'medium', color: { argb: GOLD } } }; y++; };
+  const kvRow = (l, v, f, note) => { ws.getCell(y, 1).value = l; ws.getCell(y, 1).font = { bold: true }; const c = ws.getCell(y, 2); c.value = v ?? '–'; if (f && v != null) c.numFmt = f; c.alignment = { horizontal: 'right' }; if (note) { ws.mergeCells(y, 3, y, 6); ws.getCell(y, 3).value = note; ws.getCell(y, 3).font = { color: { argb: 'FF666666' } }; } for (let i = 1; i <= 6; i++) ws.getCell(y, i).border = { bottom: thin }; y++; };
+  const sm = r.summary, k = !r.all && r.kpis[0] || null;
+  sec('Fő mutatók');
+  kvRow('Élő létszám a hét elején', sm.alive_start, I, 'madár');
+  kvRow('Elhullás a héten', sm.dead, I, `bak ${num(sm.dead_male)} · tojó ${num(sm.dead_female)}`);
+  kvRow('Elhullás a héten, %', sm.mort_pct, P, 'a hét eleji létszámhoz');
+  kvRow('Összes elhullás eddig, %', sm.cum_pct, P, 'a betelepítetthez');
+  kvRow('Élő létszám a hét végén', sm.alive_end, I, 'madár');
+  kvRow('Vízfogyás', sm.water_m3, F1, 'm³ (vízóra-leolvasásokból)');
+  kvRow('Gázfogyás', sm.gas_m3, I, 'm³ (gázóra-leolvasásokból)');
+  kvRow('Beszállított takarmány', sm.feed_del_t, F1, 't');
+  if (k) { kvRow('Takarmányfogyás', k.feed_t, F1, 't' + (k.feed_est ? ' (részben becsült a normából)' : ' (silóleolvasásokból)')); kvRow('Takarmány madaranként', k.feed_kg_bird, F2, `kg/madár · eddig összesen ${num(k.cum_feed_kg_bird, 2)} kg`);
+    kvRow('Víz madaranként', k.water_l_bird, F2, 'l/madár' + (k.water_feed ? ` · víz:takarmány ${num(k.water_feed, 1)}` : ''));
+    kvRow('Átlagsúly (vegyes)', k.w_mix_g != null ? k.w_mix_g / 1000 : null, F3, k.w_male_g ? `kg · bak ${num(k.w_male_g / 1000, 3)}, tojó ${num((k.w_female_g || 0) / 1000, 3)} kg` : 'kg');
+    kvRow('Napi súlygyarapodás', k.adg_g != null ? k.adg_g / 1000 : null, F3, 'kg/madár/nap'); kvRow('Takarmányhasznosítás (FCR)', k.fcr, F2, 'kg takarmány / kg súlygyarapodás' + (k.fcr_est ? ' (becsült)' : '')); }
+  kvRow('Feladatok', `${sm.tasks_done} / ${sm.tasks}`, null, 'elvégezve / összes');
+  if (r.costs) { y++; sec('Költségek (csak tulaj)'); kvRow('Takarmány a héten', r.costs.feed, I + ' "Ft"', 'a szállítólevelek ára alapján'); kvRow('Gáz a héten', r.costs.gas, I + ' "Ft"', r.costs.gas_price ? `${num(r.costs.gas_price)} Ft/m³` : 'nincs gázár megadva'); }
+  y++; sec('Istállónként');
+  const hdr = ['Istálló', 'Létszám elején', 'Elhullás bak', 'Elhullás tojó', 'Létszám végén', 'Víz (m³)'];
+  hdr.forEach((t, i) => { const c = ws.getCell(y, i + 1); c.value = t; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GOLD } }; c.border = border; }); y++;
+  for (const s of r.perStall) { [s.stall, s.alive_start, s.dead_male, s.dead_female, s.alive_end, s.water != null ? s.water / 1000 : null].forEach((v, i) => { const c = ws.getCell(y, i + 1); c.value = v ?? '–'; c.border = border; if (i && v != null) c.numFmt = i === 5 ? F1 : I; }); y++; }
+  if (sm.missing.length) { y++; sec('Hiányzó napi beírások'); ws.mergeCells(y, 1, y, 6); const c = ws.getCell(y, 1); c.value = sm.missing.map(m => { const [d, ...s] = m.split(' '); return huDate(d).slice(6) + ' ' + s.join(' '); }).join(', '); c.alignment = { wrapText: true, vertical: 'top' }; ws.getRow(y).height = Math.min(400, 15 * Math.ceil(c.value.length / 90)); y++; }
+  // 2–9. részletes lapok
+  sheet('Napi adatok', 'Napi adatok istállónként', [['Dátum', 'date', 12, 'date'], ['Nap', 'day', 6], ['Istálló', 'stall', 14], ['Létszám a nap elején', 'alive_start', 12, I], ['Elhullás bak', 'dead_male', 9, I], ['Elhullás tojó', 'dead_female', 9, I], ['Elhullás össz.', 'dead', 9, I], ['Elhullás %', 'mort_pct', 9, '0.000"%"'],
+    ['Vízóra', 'water_meter', 11, F1], ['Víz (l/nap)', 'water_use', 11, I], ['Hőm. reggel °C', 'temp_am', 9, F1], ['Hőm. délután °C', 'temp_pm', 9, F1], ['Min. hőm. °C', 'temp_min', 9, F1], ['Cél hőm. °C', 'temp_target', 9, F1], ['Pára %', 'hum', 8, I], ['Elhullás oka', 'causes', 24, null, 'wrap'], ['Megjegyzés', 'note', 30, null, 'wrap'], ['Rögzítette', 'by', 16]],
+    r.daily, { total: ['dead_male', 'dead_female', 'dead', 'water_use'] });
+  sheet('Telep (gáz)', 'Telepszintű adatok: gáz, tartály, gyógyszer', [['Dátum', 'date', 12, 'date'], ['Nap', 'day', 6], ['Gázóra (m³)', 'gas_meter', 12, F1], ['Gáz (m³/nap)', 'gas_use', 12, F1], ['Tartály %', 'tank', 10, I], ['Gyógyszer / vitamin', 'med', 30, null, 'wrap'], ['Rögzítette', 'by', 16]], r.farm, { total: ['gas_use'] });
+  sheet('Súlymérés', 'Súlymérések', [['Dátum', 'date', 12, 'date'], ['Nap', 'day', 6], ['Istálló', 'stall', 14], ['Ivar', 'sex', 8], ['Átlagsúly (kg)', 'kg', 12, F3], ['Cél (kg)', 'target_kg', 10, F3], ['Eltérés %', 'dev_pct', 10, '+0.0"%";-0.0"%"'], ['Mért db', 'n', 8, I], ['Rögzítette', 'by', 16]], r.weigh, { empty: 'Ezen a héten nem volt súlymérés.' });
+  sheet('Takarmány', 'Silóleolvasások', [['Dátum', 'date', 12, 'date'], ['Siló', 'silo', 16], ['Készlet (t)', 'level_t', 11, F2], ['Beszállítva (t)', 'delivered_t', 12, F2], ['Rögzítette', 'by', 16]], r.silo, { total: ['delivered_t'] });
+  sheet('Szállítások', 'Takarmányszállítások', [['Dátum', 'date', 12, 'date'], ['Fázis', 'phase', 14], ['Mennyiség (t)', 't', 12, F2], ['Szállítólevél', 'doc', 16], ['Siló', 'silo', 14], ...(r.owner ? [['Ár (Ft/t)', 'price', 12, I], ['Érték (Ft)', 'cost', 14, I]] : []), ['Rögzítette', 'by', 16]], r.feedDel, { total: r.owner ? ['t', 'cost'] : ['t'], empty: 'Ezen a héten nem volt szállítás.' });
+  sheet('Állategészségügy', 'Állatorvosi bejegyzések és vitamin/gyógyszer kiírások', [['Kezdete', 'from', 12, 'date'], ['Vége', 'to', 12, 'date'], ['Típus', 'kind', 14], ['Készítmény', 'product', 22, null, 'wrap'], ['Adag', 'dose', 16, null, 'wrap'], ['Várakozási idő (nap)', 'wd', 10, I], ['Állatorvos', 'vet', 16], ['Megjegyzés', 'note', 28, null, 'wrap'], ['Rögzítette', 'by', 16]],
+    [...r.vet.map(v => ({ ...v, kind: VETK[v.kind] || v.kind })), ...r.meds.map(m => ({ from: m.from, to: m.to, kind: 'Vitamin / gyógyszer kiírás', product: m.name, dose: m.dose, note: m.note, by: m.by }))]);
+  if (r.moves.length) sheet('Áthordás', 'Áthordások istállók között', [['Dátum', 'date', 12, 'date'], ['Honnan', 'from', 14], ['Hová', 'to', 14], ['Bak', 'm', 9, I], ['Tojó', 'f', 9, I], ['Rögzítette', 'by', 16]], r.moves, { total: ['m', 'f'] });
+  sheet('Feladatok', 'Feladatok', [['Dátum', 'date', 12, 'date'], ['Időpont', 'at', 8], ['Feladat', 'title', 36, null, 'wrap'], ['Kinek', 'assignee', 16], ['Kész', 'done', 7], ['Elvégezte', 'done_by', 16]], r.tasks.map(t => ({ ...t, done: t.done ? 'igen' : 'nem' })));
+  sheet('Heti mutatók', 'Heti fajlagos mutatók (rotáció eddig)', [['Hét', 'week', 6], ['Napok', 'days', 9], ['Élő a hét végén', 'alive', 12, I], ['Elhullás db', 'dead', 10, I], ['Elhullás %', 'mort_pct', 10, F2], ['Össz. elhullás %', 'cum_mort_pct', 11, F2], ['Bak (kg)', 'wm', 9, F3], ['Tojó (kg)', 'wf', 9, F3], ['Vegyes (kg)', 'wx', 10, F3], ['Gyarapodás (kg/nap)', 'adg', 12, F3],
+    ['Takarmány (t)', 'feed_t', 11, F1], ['Takarmány (kg/madár)', 'feed_kg_bird', 12, F2], ['Össz. takarmány (kg/madár)', 'cum_feed_kg_bird', 13, F2], ['FCR', 'fcr', 8, F2], ['Víz (l/madár)', 'water_l_bird', 10, F2], ['Víz:takarmány', 'water_feed', 10, F1], ['Gáz (m³)', 'gas_m3', 10, I], ['Becsült takarmány', 'est', 10]],
+    (r.kpis_all || []).map(w => ({ ...w, days: `${w.from_day}–${w.to_day}.`, wm: w.w_male_g != null ? w.w_male_g / 1000 : null, wf: w.w_female_g != null ? w.w_female_g / 1000 : null, wx: w.w_mix_g != null ? w.w_mix_g / 1000 : null, adg: w.adg_g != null ? w.adg_g / 1000 : null, est: w.feed_est ? 'igen' : '' })),
+    { empty: r.rotation.historical ? 'Az Excelből betöltött rotációnál csak az elhullás ismert.' : 'Még nincs heti adat.' });
+  const buf = await wb.xlsx.writeBuffer(), name = `Eszes-Farm_heti-jelentes_${String(r.rotation.name).replace(/[^\p{L}\p{N}]+/gu, '-')}_${r.all ? 'teljes' : r.sel.week + '-het'}.xlsx`;
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  // telefonon a megosztás menü a legbiztosabb (Mentés a Fájlokba, e-mail, WhatsApp); gépen sima letöltés
+  const file = typeof File === 'function' ? new File([blob], name, { type: blob.type }) : null, mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (mobile && file && navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); toast('Kész az Excel'); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  toast('Excel letöltve: ' + name);
+}
+
+const VIEWS = { heti: vHeti, ert: vErt, szia: vSzia, ma: vMa, rog: vRog, fel: vFel, bea: vBea, ele: vEle, tob: vTob, naplo: vNaplo, beall: vBeall, vet: vVet, szall: vSzall, fert: vFert, zaro: vZaro };
 async function refreshBoot() { S.boot = await api('/bootstrap'); }
 // a közös adatbázis minden változásakor újrarajzol, de nem írja felül a félig kitöltött űrlapot
 let reT, routed = false;

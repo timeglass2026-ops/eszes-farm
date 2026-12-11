@@ -510,6 +510,57 @@ function weekSummary(T, today, owner) {
   if (owner) { const r = report(T, rot.id, today); const c = []; if (r.feed && r.feed.cost) c.push(`takarmány ${fmt(r.feed.cost / 1e6, 2)} M Ft (${fmt(r.feed.cost / Math.max(1, r.mortality.placed))} Ft/madár)`); if (r.gas && r.gas.cost) c.push(`gáz ${fmt(r.gas.cost / 1e3)} e Ft`); if (c.length) L.push('Költség eddig (csak tulaj): ' + c.join(', ') + '.'); }
   return { title: `📊 Heti összesítő · ${rot.name}`, text: L.join(' '), lines: L };
 }
+// ---------- heti jelentés (Excel exporthoz, csak tulaj és telepvezető) ----------
+// A hét a betelepítéstől számít: 1. hét = 1–7. életnap, 2. hét = 8–14. nap, …
+function rotWeeks(T, rot, today) {
+  const age = diffDays(today, rot.start_date), last = rot.active ? Math.max(1, age) : Math.max(1, ...T.entries.filter(e => T.stalls.some(s => s.id === e.stall_id && s.rotation_id === rot.id)).map(e => diffDays(e.date, rot.start_date)));
+  const n = Math.max(1, Math.ceil(Math.min(last, (T.settings.rearing_days || 42) + 14) / 7)), out = [];
+  for (let w = 1; w <= n; w++) { const a = (w - 1) * 7 + 1, b = w * 7; out.push({ week: w, from_day: a, to_day: b, from: addDays(rot.start_date, a), to: addDays(rot.start_date, b), done: !rot.active || age >= b }); }
+  return out;
+}
+function weekReport(T, rotId, week, owner, today) {
+  const rot = T.rotations.find(r => r.id === rotId); if (!rot) throw new ApiError(404, 'Nincs ilyen rotáció.');
+  const weeks = rotWeeks(T, rot, today), all = week === 'all';
+  const sel = all ? { week: 'all', from_day: 1, to_day: weeks[weeks.length - 1].to_day, from: weeks[0].from, to: weeks[weeks.length - 1].to } : weeks.find(w => w.week === Number(week)) || weeks[weeks.length - 1];
+  const from = sel.from, to = sel.to > today && rot.active ? today : sel.to, inW = d => d >= from && d <= to, day = d => diffDays(d, rot.start_date);
+  const stalls = T.stalls.filter(s => s.rotation_id === rot.id).sort((a, b) => a.name.localeCompare(b.name, 'hu')), sName = id => (stalls.find(s => s.id === id) || {}).name || '';
+  const causeL = k => (CAUSES.find(c => c[0] === k) || [, k])[1];
+  // napi adatok istállónként (víz: az előző leolvasáshoz képesti fogyás)
+  const daily = [];
+  for (const s of stalls) { const rows = T.entries.filter(e => e.stall_id === s.id).sort((a, b) => a.date < b.date ? -1 : 1);
+    rows.forEach((e, i) => { if (!inW(e.date)) return; const prev = rows.slice(0, i).reverse().find(x => x.water_meter != null), alive = stallCount(T, s, e.date), dead = e.dead_male + e.dead_female;
+      const tg = targetTemp(T, day(e.date));
+      daily.push({ date: e.date, day: day(e.date), stall: s.name, alive_start: alive, dead_male: e.dead_male, dead_female: e.dead_female, dead, mort_pct: alive ? dead / alive * 100 : null,
+        water_meter: e.water_meter ?? null, water_use: e.water_meter != null && prev && e.water_meter >= prev.water_meter ? (e.water_meter - prev.water_meter) / Math.max(1, diffDays(e.date, prev.date)) : null,
+        temp_am: e.temp_am ?? null, temp_pm: e.temp_pm ?? null, temp_min: e.temp_min ?? null, temp_target: tg, hum: e.hum ?? null, causes: (e.causes || []).map(causeL).join(', '), note: e.note || '', by: e.user_id ? nameOf(e.user_id) : '' }); }); }
+  daily.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : a.stall.localeCompare(b.stall, 'hu'));
+  const fr = T.farm.filter(f => f.rotation_id === rot.id).sort((a, b) => a.date < b.date ? -1 : 1);
+  const farm = fr.map((f, i) => ({ f, i })).filter(x => inW(x.f.date)).map(({ f, i }) => { const p = fr.slice(0, i).reverse().find(x => x.gas_meter != null);
+    return { date: f.date, day: day(f.date), gas_meter: f.gas_meter, gas_use: f.gas_meter != null && p && f.gas_meter >= p.gas_meter ? (f.gas_meter - p.gas_meter) / Math.max(1, diffDays(f.date, p.date)) : null, tank: f.gas_tank_pct, med: f.medication, by: f.user_id ? nameOf(f.user_id) : '' }; });
+  const sIds = new Set(stalls.map(s => s.id));
+  const weigh = T.weighings.filter(w => sIds.has(w.stall_id) && inW(w.date)).sort((a, b) => a.date < b.date ? -1 : 1).map(w => ({ date: w.date, day: day(w.date), stall: sName(w.stall_id), sex: w.sex === 'M' ? 'Bak' : 'Tojó', kg: w.avg_g / 1000, n: w.sample_n || null, by: nameOf(w.user_id) }));
+  const g = growth(T, rot); for (const w of weigh) { const m = g && g.measured.find(x => x.date === w.date && x.stall === w.stall && (x.sex === 'M') === (w.sex === 'Bak')); w.target_kg = m ? m.target_kg : null; w.dev_pct = m ? m.dev_pct : null; }
+  const silo = T.siloReadings.filter(r => inW(r.date)).sort((a, b) => a.date < b.date ? -1 : 1).map(r => ({ date: r.date, silo: (T.silos.find(x => x.id === r.silo_id) || {}).name || '', level_t: r.level_t, delivered_t: r.delivered_t || 0, by: nameOf(r.user_id) }));
+  const feedDel = T.feedDel.filter(f => (f.rotation_id === rot.id || !f.rotation_id) && inW(f.date)).sort((a, b) => a.date < b.date ? -1 : 1).map(f => ({ date: f.date, phase: f.phase, t: f.t, doc: f.doc, silo: f.silo, price: owner ? f.price || null : undefined, cost: owner && f.price ? f.t * f.price : undefined, by: nameOf(f.user_id) }));
+  const vet = T.vet.filter(v => v.date <= to && v.to >= from).sort((a, b) => a.date < b.date ? -1 : 1).map(v => ({ from: v.date, to: v.to, kind: v.kind, product: v.product, dose: v.dose, wd: v.wd, vet: v.vet, note: v.note, by: nameOf(v.user_id) }));
+  const meds = (T.meds || []).filter(m => m.from <= to && m.to >= from).sort((a, b) => a.from < b.from ? -1 : 1).map(m => ({ from: m.from, to: m.to, name: m.name, dose: m.dose, note: m.note, by: nameOf(m.user_id) }));
+  const moves = (T.moves || []).filter(m => m.rotation_id === rot.id && inW(m.date)).map(m => ({ date: m.date, from: sName(m.from), to: sName(m.to), m: m.m, f: m.f, by: nameOf(m.user_id) }));
+  const tasks = T.tasks.filter(t => inW(t.date)).sort((a, b) => (a.date + a.at).localeCompare(b.date + b.at)).map(t => ({ date: t.date, at: t.at, title: t.title, assignee: t.assignee_id ? nameOf(t.assignee_id) : 'Bárki', done: t.done, done_by: t.done_by ? nameOf(t.done_by) : '', done_at: t.done_at }));
+  const kp = rot.historical ? [] : (weeklyKpis(T, rot, today) || {}).weeks || [];
+  const kpis = all ? kp : kp.filter(k => k.week === sel.week);
+  // összegzés stallonként a hétre
+  const perStall = stalls.map(s => { const r = daily.filter(d => d.stall === s.name), w = r.filter(x => x.water_use != null);
+    return { stall: s.name, alive_start: stallCount(T, s, from), dead_male: r.reduce((a, x) => a + x.dead_male, 0), dead_female: r.reduce((a, x) => a + x.dead_female, 0), alive_end: stallCount(T, s, addDays(to, 1)), water: w.length ? w.reduce((a, x) => a + x.water_use, 0) : null, days: r.length }; });
+  const dead = perStall.reduce((a, x) => a + x.dead_male + x.dead_female, 0), aliveStart = perStall.reduce((a, x) => a + x.alive_start, 0);
+  const gasUse = farm.filter(f => f.gas_use != null).reduce((a, f) => a + f.gas_use, 0), gasN = farm.filter(f => f.gas_use != null).length;
+  const placed = stalls.reduce((a, s) => a + s.placed_male + s.placed_female, 0), deadAll = T.entries.filter(e => sIds.has(e.stall_id) && e.date <= to).reduce((a, e) => a + e.dead_male + e.dead_female, 0);
+  const missing = []; for (let d = from; d <= to; d = addDays(d, 1)) for (const s of stalls) if (!daily.some(x => x.date === d && x.stall === s.name)) missing.push(`${d} ${s.name}`);
+  const costs = owner ? { feed: feedDel.reduce((a, f) => a + (f.cost || 0), 0) || null, gas: gasN && T.settings.gas_price ? gasUse * T.settings.gas_price : null, gas_price: T.settings.gas_price || null } : null;
+  return { farm_name: 'Eszes Farm', rotation: { id: rot.id, name: rot.name, start_date: rot.start_date, active: !!rot.active, historical: !!rot.historical, placed }, weeks, sel: { ...sel, to }, all,
+    summary: { alive_start: aliveStart, dead, dead_male: perStall.reduce((a, x) => a + x.dead_male, 0), dead_female: perStall.reduce((a, x) => a + x.dead_female, 0), mort_pct: aliveStart ? dead / aliveStart * 100 : null, cum_pct: placed ? deadAll / placed * 100 : null, alive_end: placed - deadAll,
+      water_m3: perStall.some(x => x.water != null) ? perStall.reduce((a, x) => a + (x.water || 0), 0) / 1000 : null, gas_m3: gasN ? gasUse : null, feed_del_t: feedDel.reduce((a, f) => a + f.t, 0), tasks_done: tasks.filter(t => t.done).length, tasks: tasks.length, missing },
+    perStall, kpis, kpis_all: kp, daily, farm, weigh, silo, feedDel, vet, meds, moves, tasks, costs, owner: !!owner, generated: today, by: nameOf(S.myId) };
+}
 async function pushWeekly() {
   if (!S.ready || !['owner', 'manager'].includes(roleOf(S.myId)) || S.noPush) return;
   try { const n = nowParts(), wd = (new Date(n.date + 'T00:00:00Z').getUTCDay() + 6) % 7; if (!(wd === 6 && n.hour >= 18) && wd !== 0) return;
@@ -998,6 +1049,7 @@ async function api(path, opt = {}) {
   if (R('GET', /^\/report$/)) { const rot = q.rot || (activeRot(T) || {}).id; if (!rot) throw bad('Nincs rotáció.'); const r = report(T, rot, n.date);
     if (!S.isOwner) { if (r.feed) r.feed = { ...r.feed, cost: null }; if (r.gas) r.gas = { ...r.gas, cost: null }; } r.costs_visible = S.isOwner; return r; }
   if (R('GET', /^\/week-summary$/)) { needMgr(); return weekSummary(T, n.date, S.isOwner); }
+  if (R('GET', /^\/week-report$/)) { needMgr(); const rid = q.rot || (activeRot(T) || {}).id; if (!rid) throw bad('Nincs rotáció.'); return weekReport(T, rid, q.week || '', S.isOwner, n.date); }
   throw new ApiError(404, 'Nincs ilyen művelet.');
 }
 // lezárt rotáció tömörítése, hogy a napi bejegyzések kitakarítása után is megmaradjon az összehasonlításhoz

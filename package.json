@@ -6,7 +6,8 @@
   "scripts": {
     "vendor": "esbuild vendor-entry.js --bundle --format=esm --minify --outfile=docs/vendor/firebase.js --legal-comments=none",
     "emu": "firebase emulators:start --only auth,firestore --project demo-eszes",
-    "e2e": "node test/e2e.js"
+    "e2e": "node test/e2e.js",
+    "vendor:xlsx": "cp node_modules/exceljs/dist/exceljs.bare.min.js docs/vendor/exceljs.min.js"
   },
   "keywords": [],
   "author": "",
@@ -16,5 +17,8 @@
     "firebase": "^13.4.0",
     "firebase-tools": "^15.38.1"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "exceljs": "^4.4.0"
+  }
 }
