@@ -262,7 +262,7 @@ function shrink(file, m = 1280, lim = 600000) { return new Promise((ok, no) => {
 // ---------- elhullási napló beolvasása fényképről (vezetőknek) ----------
 async function scanBox(el) { if (!el) return; let k; try { k = await api('/scan/key'); } catch { return; }
   const keyForm = `<form id="sck" style="margin-top:8px"><p class="muted">Egyszer kell egy ingyenes Google Gemini kulcs: nyisd meg az <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> oldalt, jelentkezz be Google-fiókkal, „Create API key”, és másold ide. Fizetni nem kell.</p>
-    <div class="fields"><label class="f">Gemini kulcs<input name="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza…" required></label></div><button class="btn small" style="margin-top:8px">Kulcs mentése</button></form>`;
+    <div class="fields"><label class="f">Gemini kulcs<input name="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AQ.… vagy AIza…" required></label></div><button class="btn small" style="margin-top:8px">Kulcs mentése</button></form>`;
   el.innerHTML = `<details class="box" ${k.set ? '' : ''}><summary><b>${ic('cam')}Elhullási napló beolvasása fotóról</b></summary>
     <p class="muted">Fényképezd le a papír naplót (egyenesen, jó fényben, az egész táblázat látsszon). Az app kiolvassa a napokat istállónként, összeveti a már rögzítettekkel, és jóváhagyás után beírja.</p>
     ${k.set ? `<div class="acts"><label class="btn grow" style="cursor:pointer">${ic('cam')}Fotó a naplóról<input type="file" accept="image/*" id="scf" hidden></label></div>

@@ -696,7 +696,7 @@ Csak JSON-t adj vissza: {"rows":[{"date":"YYYY-MM-DD vagy null","day":szám vagy
     let res; try { res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
     catch { throw new ApiError(503, 'Nincs internet, vagy a Google nem érhető el.'); }
     if (res.status === 404) { last = m; continue; }
-    if (res.status === 400 || res.status === 401 || res.status === 403) { const t = await res.text().catch(() => ''); throw bad(/API key|API_KEY|permission/i.test(t) ? 'A Gemini kulcs nem érvényes. Ellenőrizd a Beállításokban.' : 'A Google nem fogadta el a képet.'); }
+    if (res.status === 400 || res.status === 401 || res.status === 403) { const t = await res.text().catch(() => ''); throw bad(/API key|API_KEY|permission|UNAUTHENTICATED|ACCESS_TOKEN/i.test(t) || res.status === 401 ? 'A Gemini kulcs nem érvényes. Ellenőrizd a Beállításokban.' : 'A Google nem fogadta el a képet.'); }
     if (res.status === 429) throw new ApiError(429, 'Elérted a Gemini ingyenes percenkénti keretét. Várj egy percet, és próbáld újra.');
     if (!res.ok) throw new ApiError(502, 'A képfelismerés most nem sikerült, próbáld újra.');
     const j = await res.json(); const txt = (((j.candidates || [])[0] || {}).content || { parts: [] }).parts.map(p => p.text || '').join('');
@@ -957,7 +957,7 @@ async function api(path, opt = {}) {
     await put('cleanck', cyc.id + '|' + seg[2], { done: !!b.done, note: vStr(b.note, 'Megjegyzés', 200) }); return { ok: true }; }
   // elhullási napló beolvasása fényképről (ingyenes Google Gemini kulccsal), előnézet, majd beírás a napokba
   if (R('GET', /^\/scan\/key$/)) { needMgr(); const k = aiKey(); return { set: !!k, hint: k ? '…' + k.slice(-4) : '' }; }
-  if (R('PUT', /^\/scan\/key$/)) { needMgr(); const key = String(b.key || '').trim(); if (key && !/^[A-Za-z0-9_\-]{20,80}$/.test(key)) throw bad('Hibás kulcs. A Google AI Studio-ban kapott kulcsot másold be egészben.');
+  if (R('PUT', /^\/scan\/key$/)) { needMgr(); const key = String(b.key || '').replace(/\s+/g, ''); if (key && !/^[A-Za-z0-9._\-]{20,300}$/.test(key)) throw bad('Hibás kulcs. A Google AI Studio-ban kapott kulcsot (AQ. vagy AIza kezdetű) másold be egészben, szóköz nélkül.');
     await put('aikey', 'x', { key }); return { ok: true }; }
   if (R('POST', /^\/scan$/)) { needMgr(); const rot = activeRot(T); if (!rot) throw bad('Nincs aktív rotáció.');
     const key = aiKey(); if (!key) throw bad('Előbb add meg a Gemini kulcsot (Beállítások › Napló beolvasása).');

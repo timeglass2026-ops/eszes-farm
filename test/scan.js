@@ -35,7 +35,7 @@ const today = ymd(new Date()), start = ymd(new Date(Date.now() - 10 * 864e5));
   const f = (await p.$$('form[data-stall]'))[0];
   await (await f.$('[name=dead_male]')).fill('9'); await (await f.$('[name=dead_female]')).fill('6'); await (await f.$('[name=water_meter]')).fill('31000'); await (await f.$('button')).click(); await toast();
   // kulcs + fotó
-  await p.click('#scanbox summary'); await p.waitForSelector('#sck'); await p.fill('#sck [name=key]', 'AIzaTesztKulcs_1234567890abcdef'); await p.click('#sck button'); await toast();
+  await p.click('#scanbox summary'); await p.waitForSelector('#sck'); await p.fill('#sck [name=key]', 'AQ.Ab8RN6Ktesztkulcs-1234567890abcdef_XYZ'); await p.click('#sck button'); await toast();
   await p.waitForSelector('#scf', { state: 'attached' });
   await p.screenshot({ path: '/tmp/sc/naplo.png' });
   await p.setInputFiles('#scf', '/tmp/sc/naplo.png');
